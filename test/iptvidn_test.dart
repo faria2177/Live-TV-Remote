@@ -16,14 +16,15 @@ void main() {
   test('parses IPTVIDN home page into grouped channels', () {
     final channels = IptvIdn.parseHome(_home);
     expect(channels, hasLength(3));
-    // Live Sports first (site category order), duplicates merged.
-    expect(channels[0].name, 'T Sports');
-    expect(channels[0].group, 'IPTVIDN • Live Sports');
-    expect(channels[0].url, 'http://iptvidn.com/play.php?stream=T-SPORTS');
-    expect(channels[1].group, 'IPTVIDN • News');
-    expect(channels[1].logo, 'http://iptvidn.com/assets/images/somoy%20tv.jpg');
+    // Order: News, Bangla, Live Sports, Sports, … Kids; duplicates merged.
+    expect(channels[0].name, 'Somoy TV');
+    expect(channels[0].group, 'News');
+    expect(channels[0].logo, 'http://iptvidn.com/assets/images/somoy%20tv.jpg');
+    expect(channels[1].name, 'T Sports');
+    expect(channels[1].group, 'Live Sports');
+    expect(channels[1].url, 'http://iptvidn.com/play.php?stream=T-SPORTS');
     expect(channels[2].name, 'Cartoon Network');
-    expect(channels[2].group, 'IPTVIDN • Kids');
+    expect(channels[2].group, 'Kids');
     expect(IptvIdn.isChannelPage(channels[2].url), isTrue);
   });
 

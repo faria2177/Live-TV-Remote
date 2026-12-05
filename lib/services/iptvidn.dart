@@ -34,10 +34,10 @@ class IptvIdn {
 
   /// Category CSS class → guide group, in display priority order.
   static const categories = <String, String>{
-    'lsports': 'Live Sports',
-    'sports': 'Sports',
     'news': 'News',
     'bangla': 'Bangla',
+    'lsports': 'Live Sports',
+    'sports': 'Sports',
     'hindi': 'Hindi',
     'movies': 'Movies',
     'music': 'Music',
@@ -127,15 +127,16 @@ class IptvIdn {
       channels.add(TvChannel(
         name: prettyName(Uri.decodeComponent(stream)),
         url: '${homeUrl}play.php?stream=$stream',
-        group: 'IPTVIDN • $group',
+        group: group,
         logo: data.logo,
         epgId: 'iptvidn:${stream.toLowerCase()}',
       ));
     });
-    // Keep the site's category order: Live Sports first, then Sports, News…
+    // Guide order: News, Bangla, Live Sports, Sports, Hindi, Movies, Music,
+    // Documentary, Kids (channels keep the site's order inside a category).
     final order = categories.values.toList();
     int rank(TvChannel c) {
-      final i = order.indexOf(c.group.replaceFirst('IPTVIDN • ', ''));
+      final i = order.indexOf(c.group);
       return i < 0 ? order.length : i;
     }
     final indexed = channels.asMap().entries.toList()

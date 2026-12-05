@@ -1,11 +1,7 @@
-import 'dart:convert';
-
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../models/channel.dart';
-import '../services/iptvidn.dart';
-import '../services/playlist_repository.dart';
+import '../services/channel_servers.dart';
 
 class PlaylistSelection {
   const PlaylistSelection({
@@ -19,285 +15,333 @@ class PlaylistSelection {
   final String? url;
 }
 
-/// URL, local file and clipboard/text entry. File picker support depends on
-/// the Android TV firmware having a document provider installed.
-class PlaylistDialog extends StatefulWidget {
-  const PlaylistDialog({
+/// What the user picked in Settings; the TV screen carries it out.
+enum SettingsAction { reloadChannels, checkUpdate, diagnostics }
+
+const _accent = Color(0xFFA99BFF);
+const _panel = Color(0xFF141A2B);
+const _muted = Color(0xFF9DAEC9);
+
+/// Remote-first Settings: channel server, channel list and app options.
+/// Pops with a [ChannelServer] or a [SettingsAction] (null = closed).
+class SettingsDialog extends StatelessWidget {
+  const SettingsDialog({
     super.key,
-    required this.repository,
     required this.currentUrl,
     this.appVersion = '',
-    this.onCheckUpdate,
   });
 
-  final PlaylistRepository repository;
   final String currentUrl;
   final String appVersion;
 
-  /// Closes Settings and asks the TV screen to check GitHub Releases.
-  final VoidCallback? onCheckUpdate;
-
-  @override
-  State<PlaylistDialog> createState() => _PlaylistDialogState();
-}
-
-class _PlaylistDialogState extends State<PlaylistDialog> {
-  final _url = TextEditingController();
-  final _text = TextEditingController();
-  bool _busy = false;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _url.text = widget.currentUrl;
-  }
-
-  @override
-  void dispose() {
-    _url.dispose();
-    _text.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit(Future<PlaylistSelection> Function() operation) async {
-    if (_busy) return;
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      final result = await operation();
-      if (!mounted) return;
-      Navigator.of(context).pop(result);
-    } catch (error) {
-      if (mounted) {
-        setState(() => _error = error.toString().replaceFirst('FormatException: ', ''));
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  void _fromUrl() => _submit(() async {
-        final url = _url.text.trim();
-        final text = await widget.repository.fetchPlaylist(url);
-        return PlaylistSelection(
-          text: text,
-          url: url,
-          channels: widget.repository.parse(text, baseUri: Uri.parse(url)),
-        );
-      });
-
-  void _defaultGithub() => _submit(() async {
-        const url = PlaylistRepository.defaultChannelsUrl;
-        final text = await widget.repository.fetchPlaylist(url);
-        return PlaylistSelection(
-          text: text,
-          url: url,
-          channels: widget.repository.parse(text, baseUri: Uri.parse(url)),
-        );
-      });
-
-  /// Second server. Remembered across launches until another list is chosen.
-  void _iptvIdn() => _submit(() async {
-        const url = IptvIdn.homeUrl;
-        final text = await widget.repository.fetchPlaylist(url);
-        return PlaylistSelection(
-          text: text,
-          url: url,
-          channels: widget.repository.parse(text, baseUri: Uri.parse(url)),
-        );
-      });
-
-  void _bundledJson() => _submit(() async {
-        final text = await widget.repository.loadBundledChannels();
-        return PlaylistSelection(
-          text: text,
-          // This is an explicitly selected local backup, NOT data fetched
-          // from GitHub. Do not store it with the online source URL.
-          url: null,
-          channels: widget.repository.parse(text),
-        );
-      });
-
-  void _fromText() => _submit(() async {
-        final text = _text.text;
-        return PlaylistSelection(
-          text: text,
-          channels: widget.repository.parse(text),
-        );
-      });
-
-  // file_picker v13 returns PlatformFile directly; old
-  // FilePicker.platform.pickFiles/withData/FilePickerResult no longer compile.
-  void _fromFile() => _submit(() async {
-        final file = await FilePicker.pickFile(
-          type: FileType.custom,
-          allowedExtensions: <String>['m3u', 'm3u8', 'json', 'txt'],
-        );
-        if (file == null) {
-          throw const FormatException('File selection cancelled.');
-        }
-        final length = file.lengthSync() ?? await file.length();
-        if (length != null && length > 5 * 1024 * 1024) {
-          throw const FormatException('Channel list exceeds 5 MB.');
-        }
-        final bytes = await file.readAsBytes();
-        if (bytes.length > 5 * 1024 * 1024) {
-          throw const FormatException('Channel list exceeds 5 MB.');
-        }
-        final text = utf8.decode(bytes, allowMalformed: true);
-        return PlaylistSelection(
-          text: text,
-          channels: widget.repository.parse(text),
-        );
-      });
-
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final current = ChannelServer.of(currentUrl);
     return Dialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 48, vertical: 18),
-      backgroundColor: const Color(0xFF171C2C),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 64, vertical: 24),
+      backgroundColor: const Color(0xFF0E1322),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(26),
+        side: const BorderSide(color: Color(0xFF262F48)),
+      ),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 840, maxHeight: 600),
+        constraints: const BoxConstraints(maxWidth: 820, maxHeight: 640),
         child: SingleChildScrollView(
-          padding: const EdgeInsets.all(26),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Row(
-                children: <Widget>[
-                  const Icon(Icons.live_tv, color: Color(0xFFA99BFF), size: 29),
-                  const SizedBox(width: 12),
-                  const Expanded(
-                    child: Text('Manage TV channels',
-                        style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
+          padding: const EdgeInsets.fromLTRB(30, 26, 30, 28),
+          child: FocusTraversalGroup(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Row(children: <Widget>[
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: _accent.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: const Icon(Icons.tune_rounded, color: _accent, size: 26),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        const Text('Settings',
+                            style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700)),
+                        Text(
+                          appVersion.isEmpty
+                              ? 'Live TV Remote'
+                              : 'Live TV Remote · version $appVersion',
+                          style: const TextStyle(color: _muted, fontSize: 14),
+                        ),
+                      ],
+                    ),
                   ),
                   IconButton(
                     tooltip: 'Close',
-                    onPressed: _busy ? null : () => Navigator.pop(context),
-                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ]),
+                const SizedBox(height: 26),
+                const _SectionLabel('CHANNEL SERVER'),
+                Row(children: <Widget>[
+                  for (final server in ChannelServer.all) ...<Widget>[
+                    if (server != ChannelServer.all.first) const SizedBox(width: 14),
+                    Expanded(
+                      child: ServerCard(
+                        server: server,
+                        selected: server == current,
+                        autofocus: server == (current ?? ChannelServer.main),
+                        onPressed: () => Navigator.pop(context, server),
+                      ),
+                    ),
+                  ],
+                ]),
+                const SizedBox(height: 24),
+                const _SectionLabel('CHANNELS'),
+                SettingsTile(
+                  icon: Icons.sync_rounded,
+                  title: 'Reload channel list',
+                  subtitle: 'Get the latest channels from ${current?.name ?? 'the current server'}',
+                  onPressed: () => Navigator.pop(context, SettingsAction.reloadChannels),
+                ),
+                const SizedBox(height: 24),
+                const _SectionLabel('APP'),
+                SettingsTile(
+                  icon: Icons.system_update_rounded,
+                  title: 'Check for updates',
+                  subtitle: appVersion.isEmpty
+                      ? 'Install the newest version'
+                      : 'Installed: $appVersion',
+                  onPressed: () => Navigator.pop(context, SettingsAction.checkUpdate),
+                ),
+                const SizedBox(height: 10),
+                SettingsTile(
+                  icon: Icons.monitor_heart_outlined,
+                  title: 'Diagnostics',
+                  subtitle: 'Playback and crash report for troubleshooting',
+                  onPressed: () => Navigator.pop(context, SettingsAction.diagnostics),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Shows the server choice on its own (guide toolbar button).
+class ServerPickerDialog extends StatelessWidget {
+  const ServerPickerDialog({super.key, required this.currentUrl});
+
+  final String currentUrl;
+
+  @override
+  Widget build(BuildContext context) {
+    final current = ChannelServer.of(currentUrl);
+    return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 64, vertical: 24),
+      backgroundColor: const Color(0xFF0E1322),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(26),
+        side: const BorderSide(color: Color(0xFF262F48)),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 760),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(30, 26, 30, 28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              const Text('Switch server',
+                  style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 4),
+              const Text('Choose where channels are loaded from',
+                  style: TextStyle(color: _muted)),
+              const SizedBox(height: 20),
+              Row(children: <Widget>[
+                for (final server in ChannelServer.all) ...<Widget>[
+                  if (server != ChannelServer.all.first) const SizedBox(width: 14),
+                  Expanded(
+                    child: ServerCard(
+                      server: server,
+                      selected: server == current,
+                      // Focus the OTHER server: one OK press switches.
+                      autofocus: current == null
+                          ? server == ChannelServer.main
+                          : server != current,
+                      onPressed: () => Navigator.pop(context, server),
+                    ),
                   ),
                 ],
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Import an M3U playlist of channels you are authorized to watch. '
-                'An HLS .m3u8 video URL on its own is not a channel list.',
-                style: TextStyle(color: Color(0xFFADB7CE)),
-              ),
-              const SizedBox(height: 22),
-              const Text('JSON / M3U channel list URL'),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _url,
-                enabled: !_busy,
-                keyboardType: TextInputType.url,
-                decoration: const InputDecoration(
-                  hintText: 'https://example.com/channels.json or playlist.m3u',
-                  border: OutlineInputBorder(),
-                  prefixIcon: Icon(Icons.link),
-                ),
-                onSubmitted: (_) => _fromUrl(),
-              ),
-              const SizedBox(height: 9),
-              Align(
-                alignment: Alignment.centerRight,
-                child: FilledButton.icon(
-                  onPressed: _busy ? null : _fromUrl,
-                  icon: const Icon(Icons.cloud_download),
-                  label: const Text('Load from URL'),
-                ),
-              ),
-              const SizedBox(height: 11),
-              OutlinedButton.icon(
-                onPressed: _busy ? null : _defaultGithub,
-                icon: const Icon(Icons.cloud_sync),
-                label: const Text('Use supplied GitHub channels.json'),
-              ),
-              const SizedBox(height: 11),
-              OutlinedButton.icon(
-                onPressed: _busy ? null : _iptvIdn,
-                icon: const Icon(Icons.dns),
-                label: Text(IptvIdn.isServerUrl(widget.currentUrl)
-                    ? 'IPTVIDN server (BDIX) — in use, reload'
-                    : 'Use IPTVIDN server (BDIX)'),
-              ),
-              const SizedBox(height: 11),
-              OutlinedButton.icon(
-                onPressed: _busy ? null : _bundledJson,
-                icon: const Icon(Icons.offline_pin),
-                label: const Text('Use bundled offline channel list'),
-              ),
-              const SizedBox(height: 11),
-              Row(children: <Widget>[
-                const Expanded(child: Divider()),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Text('OR', style: TextStyle(color: scheme.onSurfaceVariant)),
-                ),
-                const Expanded(child: Divider()),
               ]),
-              const SizedBox(height: 11),
-              OutlinedButton.icon(
-                onPressed: _busy ? null : _fromFile,
-                icon: const Icon(Icons.folder_open),
-                label: const Text('Import .json / .m3u file from device'),
-              ),
-              const SizedBox(height: 16),
-              const Text('Paste JSON or M3U text (alternative for TVs without file picker)'),
-              const SizedBox(height: 8),
-              TextField(
-                controller: _text,
-                enabled: !_busy,
-                minLines: 3,
-                maxLines: 5,
-                decoration: const InputDecoration(
-                  hintText: '#EXTM3U\n#EXTINF:-1 group-title="News",News Channel\nhttps://example.com/live.m3u8',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-              const SizedBox(height: 9),
-              Align(
-                alignment: Alignment.centerRight,
-                child: OutlinedButton.icon(
-                  onPressed: _busy ? null : _fromText,
-                  icon: const Icon(Icons.playlist_add_check),
-                  label: const Text('Use pasted channel list'),
-                ),
-              ),
-              if (widget.onCheckUpdate != null) ...<Widget>[
-                const SizedBox(height: 16),
-                const Divider(),
-                const SizedBox(height: 8),
-                OutlinedButton.icon(
-                  onPressed: _busy
-                      ? null
-                      : () {
-                          widget.onCheckUpdate!();
-                          Navigator.pop(context);
-                        },
-                  icon: const Icon(Icons.system_update),
-                  label: Text(widget.appVersion.isEmpty
-                      ? 'Check for app update'
-                      : 'Check for app update (installed ${widget.appVersion})'),
-                ),
-              ],
-              if (_error != null) ...<Widget>[
-                const SizedBox(height: 10),
-                Text(_error!, style: const TextStyle(color: Color(0xFFFF8A8A))),
-              ],
-              if (_busy) ...<Widget>[
-                const SizedBox(height: 12),
-                const LinearProgressIndicator(),
-              ],
             ],
           ),
         ),
       ),
     );
   }
+}
+
+class _SectionLabel extends StatelessWidget {
+  const _SectionLabel(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(left: 4, bottom: 10),
+        child: Text(text,
+            style: const TextStyle(
+                color: _muted, fontSize: 13, letterSpacing: 1.6,
+                fontWeight: FontWeight.w600)),
+      );
+}
+
+/// Focusable surface with a clear TV focus ring.
+class _FocusSurface extends StatefulWidget {
+  const _FocusSurface({
+    required this.child,
+    required this.onPressed,
+    this.autofocus = false,
+    this.selected = false,
+  });
+
+  final Widget child;
+  final VoidCallback onPressed;
+  final bool autofocus;
+  final bool selected;
+
+  @override
+  State<_FocusSurface> createState() => _FocusSurfaceState();
+}
+
+class _FocusSurfaceState extends State<_FocusSurface> {
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final borderColor = _focused
+        ? Colors.white
+        : widget.selected ? _accent : const Color(0xFF262F48);
+    return AnimatedScale(
+      scale: _focused ? 1.02 : 1,
+      duration: const Duration(milliseconds: 120),
+      child: Material(
+        color: _focused
+            ? const Color(0xFF232C47)
+            : widget.selected ? const Color(0xFF1C1F3F) : _panel,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: borderColor, width: _focused ? 2.5 : 1.5),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          autofocus: widget.autofocus,
+          onTap: widget.onPressed,
+          onFocusChange: (value) => setState(() => _focused = value),
+          focusColor: Colors.transparent,
+          child: widget.child,
+        ),
+      ),
+    );
+  }
+}
+
+class ServerCard extends StatelessWidget {
+  const ServerCard({
+    super.key,
+    required this.server,
+    required this.selected,
+    required this.onPressed,
+    this.autofocus = false,
+  });
+
+  final ChannelServer server;
+  final bool selected;
+  final bool autofocus;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => _FocusSurface(
+        autofocus: autofocus,
+        selected: selected,
+        onPressed: onPressed,
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Row(children: <Widget>[
+            Icon(server.icon, size: 34, color: selected ? _accent : const Color(0xFFC9D2E6)),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(server.name,
+                      style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 3),
+                  Text(server.description,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: _muted, fontSize: 13.5)),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            selected
+                ? Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                    decoration: BoxDecoration(
+                      color: _accent.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: const Text('ACTIVE',
+                        style: TextStyle(color: _accent, fontSize: 11.5,
+                            fontWeight: FontWeight.w700, letterSpacing: 1)),
+                  )
+                : const Icon(Icons.radio_button_unchecked, color: Color(0xFF5B6684)),
+          ]),
+        ),
+      );
+}
+
+class SettingsTile extends StatelessWidget {
+  const SettingsTile({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => _FocusSurface(
+        onPressed: onPressed,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+          child: Row(children: <Widget>[
+            Icon(icon, color: const Color(0xFFC9D2E6), size: 26),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(title,
+                      style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 2),
+                  Text(subtitle, style: const TextStyle(color: _muted, fontSize: 13.5)),
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_right_rounded, color: Color(0xFF5B6684)),
+          ]),
+        ),
+      );
 }

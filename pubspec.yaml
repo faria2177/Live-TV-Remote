@@ -14,7 +14,6 @@ dependencies:
   # 2.5.0 has a release-only JNI/R8 NoSuchMethodError in getAll on Android TV.
   # Pin the endorsed Android implementation until an upstream fix is verified.
   shared_preferences_android: 2.4.28
-  file_picker: ^13.1.0
 
 dev_dependencies:
   flutter_test:

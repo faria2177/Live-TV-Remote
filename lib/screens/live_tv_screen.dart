@@ -13,6 +13,7 @@ import '../services/guide_focus_navigation.dart';
 import '../services/screen_awake_policy.dart';
 import '../services/channel_search.dart';
 import '../services/app_updater.dart';
+import '../services/channel_servers.dart';
 import '../services/iptvidn.dart';
 import 'playlist_dialog.dart';
 import 'update_dialog.dart';
@@ -58,7 +59,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
   Timer? _updateTimer;
   DateTime? _lastUpdateCheck;
   bool _updateBusy = false;
-  bool _manualUpdateRequested = false;
+  bool _switchingServer = false;
   String _appVersionLabel = '';
   final _focus = FocusNode(debugLabel: 'TV remote input');
   final _listScroll = ScrollController();
@@ -166,7 +167,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
       if (!mounted) return;
       if (latest == null) {
         if (manual) {
-          await _showUpdateMessage('Live TV Remote ${installed.label} is up to date.');
+          await _showMessage('App update', 'Live TV Remote ${installed.label} is up to date.');
         }
         return;
       }
@@ -184,7 +185,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
     } catch (error, stack) {
       CrashReporter.error('Update check', error, stack);
       if (manual && mounted) {
-        await _showUpdateMessage('Could not check for updates: '
+        await _showMessage('App update', 'Could not check for updates: '
             '${'$error'.replaceFirst('HttpException: ', '')}');
       }
     } finally {
@@ -192,15 +193,18 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
     }
   }
 
-  Future<void> _showUpdateMessage(String message) async {
+  Future<void> _showMessage(String title, String message) async {
     if (!mounted || _dialogOpen) return;
     setState(() => _dialogOpen = true);
     await showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: const Color(0xFF171C2C),
-        title: const Text('App update'),
-        content: Text(message),
+        title: Text(title),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 560),
+          child: Text(message),
+        ),
         actions: <Widget>[
           FilledButton(
             autofocus: true,
@@ -360,7 +364,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
       CrashReporter.error('Offline channel fallback', error, stack);
       if (mounted) setState(() {
         _loading = false;
-        _sourceError = 'Cannot load GitHub or offline channels: $error';
+        _sourceError = 'Cannot load online or saved channels: $error';
       });
     }
   }
@@ -406,7 +410,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
       }
       final content = result.text;
       if (content == null) {
-        throw const FormatException('GitHub returned no channel data.');
+        throw const FormatException('The server returned no channel data.');
       }
       // An empty/invalid GitHub catalog never replaces the last valid list.
       final channels = _repository.parse(content, baseUri: Uri.parse(url));
@@ -444,7 +448,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
       if (mounted && epoch == _selectionEpoch && url == _playlistUrl) {
         setState(() {
           _onlineConfirmed = false;
-          _sourceError = '${IptvIdn.isServerUrl(url) ? 'IPTVIDN server' : 'GitHub'} update failed: $error';
+          _sourceError = '${ChannelServer.of(url)?.name ?? 'Channel'} update failed: $error';
         });
         // Use a saved GitHub catalog, or on first install the bundled JSON,
         // only after the primary online fetch failed.
@@ -550,34 +554,87 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
     }
   }
 
+  String get _serverName => ChannelServer.of(_playlistUrl)?.name ?? 'Custom list';
+
   Future<void> _openSettings() async {
     if (_dialogOpen) return;
     setState(() => _dialogOpen = true);
-    final result = await showDialog<PlaylistSelection>(
+    final result = await showDialog<Object>(
       context: context,
       barrierDismissible: true,
-      builder: (context) => PlaylistDialog(
-        repository: _repository,
+      builder: (context) => SettingsDialog(
         currentUrl: _playlistUrl,
         appVersion: _appVersionLabel,
-        onCheckUpdate: () => _manualUpdateRequested = true,
       ),
     );
     if (!mounted) return;
     setState(() => _dialogOpen = false);
-    if (_manualUpdateRequested) {
-      _manualUpdateRequested = false;
-      unawaited(_checkForUpdate(manual: true));
+    _focus.requestFocus();
+    if (result is ChannelServer) {
+      await _switchServer(result);
+    } else if (result == SettingsAction.reloadChannels) {
+      if (_playlistUrl.isNotEmpty && !_refreshing) {
+        await _refreshChannels(_playlistUrl);
+      }
+    } else if (result == SettingsAction.checkUpdate) {
+      await _checkForUpdate(manual: true);
+    } else if (result == SettingsAction.diagnostics) {
+      await CrashReporter.openFinder();
+    }
+  }
+
+  /// Guide toolbar: choose the channel server directly.
+  Future<void> _openServerPicker() async {
+    if (_dialogOpen) return;
+    setState(() => _dialogOpen = true);
+    final server = await showDialog<ChannelServer>(
+      context: context,
+      barrierDismissible: true,
+      builder: (context) => ServerPickerDialog(currentUrl: _playlistUrl),
+    );
+    if (!mounted) return;
+    setState(() => _dialogOpen = false);
+    _focus.requestFocus();
+    if (server != null) await _switchServer(server);
+  }
+
+  /// Loads [server]'s channel list and makes it current. The choice is
+  /// remembered (IPTVIDN) or restores the default list. On failure the
+  /// current channels stay as they are.
+  Future<void> _switchServer(ChannelServer server) async {
+    if (_switchingServer || !mounted) return;
+    if (server.url == _playlistUrl && _channels.isNotEmpty) {
+      if (!_refreshing) await _refreshChannels(_playlistUrl);
       return;
     }
-    if (result != null) {
-      try {
-        await _setPlaylist(result);
-      } catch (error) {
-        if (mounted) setState(() => _playerError = 'Cannot save playlist: $error');
-      }
+    _switchingServer = true;
+    setState(() {
+      _loading = true;
+      _drawerVisible = false;
+      _sourceError = null;
+    });
+    CrashReporter.stage('Switching server to ${server.id}');
+    try {
+      final text = await _repository.fetchPlaylist(server.url);
+      final channels = _repository.parse(text, baseUri: Uri.parse(server.url));
+      if (channels.isEmpty) throw const FormatException('No channels found.');
+      if (!mounted) return;
+      await _setPlaylist(PlaylistSelection(text: text, url: server.url, channels: channels));
+      if (mounted) setState(() => _onlineConfirmed = true);
+    } catch (error, stack) {
+      CrashReporter.error('Server switch ${server.id}', error, stack);
+      if (!mounted) return;
+      setState(() => _loading = false);
+      await _showMessage(
+        'Server unavailable',
+        "Couldn't load ${server.name}. "
+        '${server == ChannelServer.iptvIdn ? 'IPTVIDN works only on a BDIX / ISP network. ' : ''}'
+        'The current channels were kept.\n\n'
+        '${'$error'.replaceFirst('HttpException: ', '').replaceFirst('FormatException: ', '')}',
+      );
+    } finally {
+      _switchingServer = false;
     }
-    if (mounted) _focus.requestFocus();
   }
 
   Future<void> _saveLastChannel(String url, String identity) async {
@@ -912,7 +969,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
         }
         break;
       case 2:
-        unawaited(CrashReporter.openFinder());
+        unawaited(_openServerPicker());
         break;
       case 3:
         unawaited(_openSettings());
@@ -1091,7 +1148,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
           children: <Widget>[
             CircularProgressIndicator(),
             SizedBox(height: 18),
-            Text('Loading channels from GitHub...'),
+            Text('Loading channels…'),
           ],
         ),
       );
@@ -1127,9 +1184,9 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
                   runSpacing: 12,
                   children: <Widget>[
                     FilledButton.icon(
-                      onPressed: _openSettings,
-                      icon: const Icon(Icons.playlist_add),
-                      label: const Text('Manage JSON / M3U channels'),
+                      onPressed: () => unawaited(_openServerPicker()),
+                      icon: const Icon(Icons.dns_rounded),
+                      label: const Text('Switch server'),
                     ),
                     if (_playlistUrl.isNotEmpty)
                       OutlinedButton.icon(
@@ -1137,12 +1194,12 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
                             ? null
                             : () => unawaited(_refreshChannels(_playlistUrl)),
                         icon: const Icon(Icons.refresh),
-                        label: const Text('Retry online channels'),
+                        label: const Text('Retry'),
                       ),
                   ],
                 ),
                 const SizedBox(height: 20),
-                const Text('Channels are loaded from GitHub. A saved offline copy is used only if the connection fails.',
+                const Text('Channels load online. A saved copy is used only if the connection fails.',
                     textAlign: TextAlign.center,
                     style: TextStyle(color: Color(0xFF93A0B8))),
                 if (_sourceError != null)
@@ -1408,20 +1465,20 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
               _guideAction(
                 index: 1,
                 icon: Icons.refresh,
-                label: 'Refresh channels from GitHub',
+                label: 'Refresh channels',
                 onPressed: _playlistUrl.isEmpty || _refreshing
                     ? null : () => unawaited(_refreshChannels(_playlistUrl)),
               ),
               _guideAction(
                 index: 2,
-                icon: Icons.bug_report_outlined,
-                label: 'Crash Finder',
-                onPressed: () => unawaited(CrashReporter.openFinder()),
+                icon: Icons.dns_rounded,
+                label: 'Switch server ($_serverName)',
+                onPressed: () => unawaited(_openServerPicker()),
               ),
               _guideAction(
                 index: 3,
                 icon: Icons.settings,
-                label: 'Settings and playlists',
+                label: 'Settings',
                 onPressed: _openSettings,
               ),
               _guideAction(
@@ -1486,14 +1543,14 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
             child: Align(
               alignment: Alignment.centerLeft,
               child: Text(
-                _sourceError != null ? 'Offline / GitHub unavailable • saved list shown'
-                  : _refreshing ? 'Checking GitHub for channel updates…'
+                _sourceError != null ? '$_serverName unavailable • saved list shown'
+                  : _refreshing ? 'Checking $_serverName for channel updates…'
                   : _searchQuery.trim().isNotEmpty
                     ? '${indices.length} results for “${_searchQuery.trim()}”'
                   : _favoritesOnly ? '${indices.length} favorites'
                   : _playlistUrl == PlaylistRepository.defaultChannelsUrl
-                    ? '${indices.length} channels • ${_onlineConfirmed ? 'GitHub synced' : 'saved copy • syncing'} • auto-refresh 2 min'
-                    : '${indices.length} channels • custom playlist',
+                    ? '${indices.length} channels • $_serverName • ${_onlineConfirmed ? 'synced' : 'saved copy • syncing'} • auto-refresh 2 min'
+                    : '${indices.length} channels • $_serverName',
                 style: const TextStyle(color: Color(0xFF9DAEC9)),
               ),
             ),
