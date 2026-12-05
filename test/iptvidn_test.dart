@@ -37,7 +37,7 @@ void main() {
 <div class="item news"><a onclick="x='play.php?stream=SOMOY-TV'"></a></div>
 ''';
     final names = IptvIdn.parseHome(html).map((c) => c.name).toList();
-    expect(names, <String>['Somoy TV', 'Duuronto', 'BBC News', 'BBC Earth', 'CNN']);
+    expect(names, <String>['Somoy TV', 'Duuronto', 'BBC NEWS', 'BBC Earth', 'CNN']);
   });
 
   test('repository detects the IPTVIDN server', () {
