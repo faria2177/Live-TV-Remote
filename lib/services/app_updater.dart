@@ -63,7 +63,7 @@ class AppUpdater {
   /// `releases/latest/download/...` always points at the newest non-draft,
   /// non-prerelease GitHub Release and is not subject to the API rate limit.
   static const manifestUrl =
-      'https://github.com/faria2177/live-tv-remote/releases/latest/download/version.json';
+      'https://github.com/faria2177/Live-TV-Remote/releases/latest/download/version.json';
 
   final MethodChannel _channel;
 
