@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only the app's private update download folder is shared, and only with
+     the system package installer through a temporary read grant. -->
+<paths>
+    <cache-path name="updates" path="updates/" />
+</paths>

@@ -9,10 +9,20 @@ on:
 permissions:
   contents: read
 
+# Only one release build at a time, so versionCodes and Releases stay ordered.
+concurrency:
+  group: android-tv-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   android-tv:
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: write   # create the GitHub Release used by the in-app updater
+    env:
+      RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+      RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -60,8 +70,54 @@ jobs:
       - name: Unit tests
         run: flutter test -r expanded
 
+      # Every build gets a higher versionCode than the previous one, derived
+      # from the commit time (minutes since 2026-01-01), so the in-app updater
+      # can compare installed vs. released builds. versionName comes from pubspec.
+      - name: Compute app version
+        id: version
+        run: |
+          NAME=$(grep -E '^version:' pubspec.yaml | sed -E 's/^version:[[:space:]]*([^+[:space:]]+).*/\1/')
+          COMMIT_TIME=$(git log -1 --format=%ct)
+          CODE=$(( 1000000 + (COMMIT_TIME - 1767225600) / 60 ))
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "tag=v$NAME-$CODE" >> "$GITHUB_OUTPUT"
+          echo "App version: $NAME ($CODE)"
+
+      # The permanent release key lives only in GitHub Secrets. Pull requests
+      # and forks do not receive it: they build debug-signed and never publish.
+      - name: Prepare release signing key
+        id: signing
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$RELEASE_KEYSTORE_PASSWORD" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            {
+              echo "LTV_KEYSTORE_PATH=$RUNNER_TEMP/release.jks"
+              echo "LTV_KEYSTORE_PASSWORD=$RELEASE_KEYSTORE_PASSWORD"
+              echo "LTV_KEY_PASSWORD=$RELEASE_KEYSTORE_PASSWORD"
+              echo "LTV_KEY_ALIAS=livetv"
+            } >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Release key loaded from GitHub Secrets"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::RELEASE_KEYSTORE_BASE64 / RELEASE_KEYSTORE_PASSWORD secrets are not set: APK is debug-signed and no GitHub Release (auto-update) will be published."
+          fi
+
       - name: Build universal TV APK (32-bit ARM + 64-bit ARM)
-        run: flutter build apk --release --target-platform android-arm,android-arm64
+        run: flutter build apk --release --target-platform android-arm,android-arm64 --build-name=${{ steps.version.outputs.name }} --build-number=${{ steps.version.outputs.code }}
+
+      - name: Verify APK is signed with the release key
+        if: steps.signing.outputs.signed == 'true'
+        run: |
+          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner
+          EXPECTED=$(keytool -list -v -keystore "$LTV_KEYSTORE_PATH" -storepass "$LTV_KEYSTORE_PASSWORD" -alias livetv \
+            | grep -i 'SHA256:' | head -1 | sed 's/.*SHA256:[[:space:]]*//' | tr -d ':' | tr 'A-F' 'a-f')
+          ACTUAL=$("$APKSIGNER" verify --print-certs build/app/outputs/flutter-apk/app-release.apk \
+            | grep -i 'certificate SHA-256 digest' | head -1 | awk '{print $NF}')
+          echo "Expected $EXPECTED"
+          echo "Actual   $ACTUAL"
+          test -n "$EXPECTED" && [ "$EXPECTED" = "$ACTUAL" ]
 
       - name: Verify the APK contains a 32-bit ARM Flutter engine
         run: |
@@ -100,3 +156,48 @@ jobs:
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 14
+
+      # Published only for pushes to main/master signed with the release key.
+      # The app reads releases/latest/download/version.json and installs the APK.
+      - name: Write update manifest
+        if: steps.signing.outputs.signed == 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.name }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+          TAG: ${{ steps.version.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p release
+          cp build/app/outputs/flutter-apk/app-release.apk release/Live-TV-Remote.apk
+          export NOTES="$(git log -1 --format=%s)"
+          python3 - <<'PY'
+          import json, os
+          apk = 'release/Live-TV-Remote.apk'
+          data = {
+              'versionCode': int(os.environ['VERSION_CODE']),
+              'versionName': os.environ['VERSION_NAME'],
+              'apkUrl': f"https://github.com/{os.environ['REPO']}/releases/download/{os.environ['TAG']}/Live-TV-Remote.apk",
+              'size': os.path.getsize(apk),
+              'notes': os.environ.get('NOTES', ''),
+          }
+          json.dump(data, open('release/version.json', 'w'), indent=2)
+          print(json.dumps(data, indent=2))
+          PY
+        shell: bash
+
+      - name: Publish GitHub Release (in-app auto-update)
+        if: steps.signing.outputs.signed == 'true' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Live TV Remote ${{ steps.version.outputs.name }} (${{ steps.version.outputs.code }})
+          body: |
+            Android TV universal APK (ARM32 + ARM64), signed with the permanent release key.
+            The installed app finds this release automatically and offers to update.
+
+            Commit: ${{ github.sha }}
+          make_latest: 'true'
+          files: |
+            release/Live-TV-Remote.apk
+            release/version.json

@@ -12,7 +12,9 @@ import '../services/crash_reporter.dart';
 import '../services/guide_focus_navigation.dart';
 import '../services/screen_awake_policy.dart';
 import '../services/channel_search.dart';
+import '../services/app_updater.dart';
 import 'playlist_dialog.dart';
+import 'update_dialog.dart';
 
 class LiveTvScreen extends StatefulWidget {
   const LiveTvScreen({super.key});
@@ -51,6 +53,12 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
   }
 
   final _repository = PlaylistRepository();
+  final _updater = AppUpdater();
+  Timer? _updateTimer;
+  DateTime? _lastUpdateCheck;
+  bool _updateBusy = false;
+  bool _manualUpdateRequested = false;
+  String _appVersionLabel = '';
   final _focus = FocusNode(debugLabel: 'TV remote input');
   final _listScroll = ScrollController();
   final _searchController = TextEditingController();
@@ -126,6 +134,83 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
       }
     });
     unawaited(_restore());
+    unawaited(_loadAppVersion());
+    // Let the channel guide settle first, then look for a newer GitHub Release.
+    _updateTimer = Timer(const Duration(seconds: 25), () => unawaited(_checkForUpdate()));
+  }
+
+  Future<void> _loadAppVersion() async {
+    try {
+      final installed = await _updater.installedVersion();
+      if (mounted) setState(() => _appVersionLabel = installed.label);
+    } catch (_) {
+      // Unit tests and non-Android hosts have no native updater.
+    }
+  }
+
+  /// Automatic check (silent on errors) or manual check from Settings.
+  Future<void> _checkForUpdate({bool manual = false}) async {
+    if (_updateBusy || !mounted) return;
+    if (!manual && (_dialogOpen || !_foreground)) {
+      _updateTimer?.cancel();
+      _updateTimer = Timer(const Duration(minutes: 2), () => unawaited(_checkForUpdate()));
+      return;
+    }
+    _updateBusy = true;
+    _lastUpdateCheck = DateTime.now();
+    try {
+      CrashReporter.stage('Checking GitHub Release for app update');
+      final installed = await _updater.installedVersion();
+      final latest = await _updater.checkForUpdate();
+      if (!mounted) return;
+      if (latest == null) {
+        if (manual) {
+          await _showUpdateMessage('Live TV Remote ${installed.label} is up to date.');
+        }
+        return;
+      }
+      if (_dialogOpen) return;
+      setState(() => _dialogOpen = true);
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => UpdateDialog(updater: _updater, info: latest, installed: installed),
+      );
+      if (mounted) setState(() => _dialogOpen = false);
+      if (mounted) _focus.requestFocus();
+    } on MissingPluginException {
+      // No native host (unit tests).
+    } catch (error, stack) {
+      CrashReporter.error('Update check', error, stack);
+      if (manual && mounted) {
+        await _showUpdateMessage('Could not check for updates: '
+            '${'$error'.replaceFirst('HttpException: ', '')}');
+      }
+    } finally {
+      _updateBusy = false;
+    }
+  }
+
+  Future<void> _showUpdateMessage(String message) async {
+    if (!mounted || _dialogOpen) return;
+    setState(() => _dialogOpen = true);
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: const Color(0xFF171C2C),
+        title: const Text('App update'),
+        content: Text(message),
+        actions: <Widget>[
+          FilledButton(
+            autofocus: true,
+            onPressed: () => Navigator.pop(context),
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
+    if (mounted) setState(() => _dialogOpen = false);
+    if (mounted) _focus.requestFocus();
   }
 
 
@@ -137,6 +222,10 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
         (_lastSyncCheck == null ||
          DateTime.now().difference(_lastSyncCheck!) > const Duration(seconds: 30))) {
       unawaited(_refreshChannels(_playlistUrl));
+    }
+    if (_foreground && !_dialogOpen && _lastUpdateCheck != null &&
+        DateTime.now().difference(_lastUpdateCheck!) > const Duration(hours: 6)) {
+      unawaited(_checkForUpdate());
     }
   }
 
@@ -462,10 +551,17 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
       builder: (context) => PlaylistDialog(
         repository: _repository,
         currentUrl: _playlistUrl,
+        appVersion: _appVersionLabel,
+        onCheckUpdate: () => _manualUpdateRequested = true,
       ),
     );
     if (!mounted) return;
     setState(() => _dialogOpen = false);
+    if (_manualUpdateRequested) {
+      _manualUpdateRequested = false;
+      unawaited(_checkForUpdate(manual: true));
+      return;
+    }
     if (result != null) {
       try {
         await _setPlaylist(result);
@@ -863,6 +959,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _refreshTimer?.cancel();
+    _updateTimer?.cancel();
     _infoTimer?.cancel();
     _numberTimer?.cancel();
     _playbackGeneration++;

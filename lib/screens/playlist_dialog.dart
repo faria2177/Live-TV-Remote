@@ -25,10 +25,16 @@ class PlaylistDialog extends StatefulWidget {
     super.key,
     required this.repository,
     required this.currentUrl,
+    this.appVersion = '',
+    this.onCheckUpdate,
   });
 
   final PlaylistRepository repository;
   final String currentUrl;
+  final String appVersion;
+
+  /// Closes Settings and asks the TV screen to check GitHub Releases.
+  final VoidCallback? onCheckUpdate;
 
   @override
   State<PlaylistDialog> createState() => _PlaylistDialogState();
@@ -243,6 +249,23 @@ class _PlaylistDialogState extends State<PlaylistDialog> {
                   label: const Text('Use pasted channel list'),
                 ),
               ),
+              if (widget.onCheckUpdate != null) ...<Widget>[
+                const SizedBox(height: 16),
+                const Divider(),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: _busy
+                      ? null
+                      : () {
+                          widget.onCheckUpdate!();
+                          Navigator.pop(context);
+                        },
+                  icon: const Icon(Icons.system_update),
+                  label: Text(widget.appVersion.isEmpty
+                      ? 'Check for app update'
+                      : 'Check for app update (installed ${widget.appVersion})'),
+                ),
+              ],
               if (_error != null) ...<Widget>[
                 const SizedBox(height: 10),
                 Text(_error!, style: const TextStyle(color: Color(0xFFFF8A8A))),

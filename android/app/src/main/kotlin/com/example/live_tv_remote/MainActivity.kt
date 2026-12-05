@@ -97,6 +97,9 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+        // In-app updater: GitHub Releases -> system package installer.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "livetv_remote/updater")
+            .setMethodCallHandler(AppUpdater(this))
         remoteChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "livetv_remote/keys"
