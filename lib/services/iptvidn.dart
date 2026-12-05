@@ -144,8 +144,20 @@ class IptvIdn {
         final r = rank(a.value).compareTo(rank(b.value));
         return r != 0 ? r : a.key.compareTo(b.key);
       });
-    return [for (final e in indexed) e.value];
+    final sorted = [for (final e in indexed) e.value];
+    // These always go to the very end of the list, in this order.
+    final last = <TvChannel>[
+      for (final key in lastChannels)
+        ...sorted.where((c) => _key(c.name) == key),
+    ];
+    return [...sorted.where((c) => !last.contains(c)), ...last];
   }
+
+  /// Channels placed after all others (normalised names), in this order.
+  static const lastChannels = <String>['bbcnews', 'bbcearth', 'cnn'];
+
+  static String _key(String name) =>
+      name.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
 
   static final _m3u8 = RegExp(
       r'''(https?:)?//[^\s"'<>\\]+?\.m3u8[^\s"'<>\\]*''', caseSensitive: false);

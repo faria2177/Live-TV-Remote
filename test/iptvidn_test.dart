@@ -28,6 +28,18 @@ void main() {
     expect(IptvIdn.isChannelPage(channels[2].url), isTrue);
   });
 
+  test('BBC News, BBC Earth and CNN are always last', () {
+    const html = '''
+<div class="item news"><a onclick="x='play.php?stream=CNN'"></a></div>
+<div class="item news"><a onclick="x='play.php?stream=BBC-NEWS'"></a></div>
+<div class="item documentary"><a onclick="x='play.php?stream=BBC_EARTH'"></a></div>
+<div class="item kids"><a onclick="x='play.php?stream=DUURONTO'"></a></div>
+<div class="item news"><a onclick="x='play.php?stream=SOMOY-TV'"></a></div>
+''';
+    final names = IptvIdn.parseHome(html).map((c) => c.name).toList();
+    expect(names, <String>['Somoy TV', 'Duuronto', 'BBC News', 'BBC Earth', 'CNN']);
+  });
+
   test('repository detects the IPTVIDN server', () {
     final repo = PlaylistRepository();
     expect(repo.parse(_home, baseUri: Uri.parse(IptvIdn.homeUrl)), hasLength(3));
