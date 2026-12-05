@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
 import '../models/channel.dart';
+import '../services/iptvidn.dart';
 import '../services/playlist_repository.dart';
 
 class PlaylistSelection {
@@ -90,6 +91,17 @@ class _PlaylistDialogState extends State<PlaylistDialog> {
 
   void _defaultGithub() => _submit(() async {
         const url = PlaylistRepository.defaultChannelsUrl;
+        final text = await widget.repository.fetchPlaylist(url);
+        return PlaylistSelection(
+          text: text,
+          url: url,
+          channels: widget.repository.parse(text, baseUri: Uri.parse(url)),
+        );
+      });
+
+  /// Second server. Remembered across launches until another list is chosen.
+  void _iptvIdn() => _submit(() async {
+        const url = IptvIdn.homeUrl;
         final text = await widget.repository.fetchPlaylist(url);
         return PlaylistSelection(
           text: text,
@@ -205,6 +217,14 @@ class _PlaylistDialogState extends State<PlaylistDialog> {
                 onPressed: _busy ? null : _defaultGithub,
                 icon: const Icon(Icons.cloud_sync),
                 label: const Text('Use supplied GitHub channels.json'),
+              ),
+              const SizedBox(height: 11),
+              OutlinedButton.icon(
+                onPressed: _busy ? null : _iptvIdn,
+                icon: const Icon(Icons.dns),
+                label: Text(IptvIdn.isServerUrl(widget.currentUrl)
+                    ? 'IPTVIDN server (BDIX) — in use, reload'
+                    : 'Use IPTVIDN server (BDIX)'),
               ),
               const SizedBox(height: 11),
               OutlinedButton.icon(

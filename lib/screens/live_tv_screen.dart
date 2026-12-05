@@ -13,6 +13,7 @@ import '../services/guide_focus_navigation.dart';
 import '../services/screen_awake_policy.dart';
 import '../services/channel_search.dart';
 import '../services/app_updater.dart';
+import '../services/iptvidn.dart';
 import 'playlist_dialog.dart';
 import 'update_dialog.dart';
 
@@ -285,11 +286,18 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
   /// only if the network fetch fails. A stored snapshot is not a second source.
   Future<void> _restore() async {
     CrashReporter.stage('GitHub-first catalog startup');
-    const sourceUrl = PlaylistRepository.defaultChannelsUrl;
+    // GitHub is the default server. The only other remembered server is
+    // IPTVIDN, chosen explicitly in Settings; imported playlists are not.
+    var sourceUrl = PlaylistRepository.defaultChannelsUrl;
     _playlistUrl = sourceUrl;
     try {
       final cached = await _repository.loadText();
       final storedUrl = await _repository.loadUrl();
+      if (storedUrl != null && IptvIdn.isServerUrl(storedUrl)) {
+        sourceUrl = IptvIdn.homeUrl;
+        _playlistUrl = sourceUrl;
+        CrashReporter.stage('IPTVIDN server selected');
+      }
       _preferredUrl = await _repository.loadLastChannelUrl();
       _preferredId = await _repository.loadLastChannelId();
       _legacyFavoriteUrls = await _repository.loadFavorites();
@@ -436,7 +444,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
       if (mounted && epoch == _selectionEpoch && url == _playlistUrl) {
         setState(() {
           _onlineConfirmed = false;
-          _sourceError = 'GitHub update failed: $error';
+          _sourceError = '${IptvIdn.isServerUrl(url) ? 'IPTVIDN server' : 'GitHub'} update failed: $error';
         });
         // Use a saved GitHub catalog, or on first install the bundled JSON,
         // only after the primary online fetch failed.
@@ -612,6 +620,10 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
       _queuePlayerCleanup();
       return;
     }
+    if (IptvIdn.isChannelPage(item.url)) {
+      unawaited(_resolveIptvIdnAndPlay(item.url, generation));
+      return;
+    }
     // All native player operations happen in the same queue. A rapid channel
     // change invalidates old requests without overlapping MediaCodec instances.
     _playbackTask = _playbackTask
@@ -619,6 +631,34 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
           debugPrint('Player queue recovered: $error');
         })
         .then((_) => _startPlaybackSerial(uri, generation));
+  }
+
+  /// IPTVIDN: find the channel's real .m3u8 first, then play with Referer.
+  Future<void> _resolveIptvIdnAndPlay(String pageUrl, int generation) async {
+    _queuePlayerCleanup(); // stop the previous channel while resolving
+    String? stream;
+    try {
+      stream = await IptvIdn.resolve(pageUrl);
+    } catch (error, stack) {
+      CrashReporter.error('IPTVIDN stream lookup', error, stack);
+    }
+    if (!mounted || generation != _playbackGeneration) return;
+    final uri = stream == null ? null : Uri.tryParse(stream);
+    if (uri == null) {
+      setState(() {
+        _playerLoading = false;
+        _playerError = "Couldn't find this IPTVIDN channel's stream. It may be "
+            'off-air, or this network is not connected to BDIX/ISP.';
+      });
+      _syncScreenAwake();
+      return;
+    }
+    _playbackTask = _playbackTask
+        .catchError((Object error, StackTrace trace) {
+          debugPrint('Player queue recovered: $error');
+        })
+        .then((_) => _startPlaybackSerial(uri, generation,
+            headers: IptvIdn.playHeaders, iptvPage: pageUrl));
   }
 
   void _queuePlayerCleanup() {
@@ -640,18 +680,23 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
     }
   }
 
-  Future<void> _startPlaybackSerial(Uri uri, int generation) async {
+  Future<void> _startPlaybackSerial(Uri uri, int generation,
+      {Map<String, String> headers = const <String, String>{},
+      String? iptvPage,
+      bool variantTried = false}) async {
     CrashReporter.stage('Native video player initialization begin');
     // Dispose a previous player BEFORE allocating a new hardware decoder.
     await _releaseActivePlayer();
     if (!mounted || generation != _playbackGeneration) return;
     VideoPlayerController? next;
     var ready = false;
+    Uri? variantRetry;
     try {
       final isHls = uri.path.toLowerCase().endsWith('.m3u8');
       final player = VideoPlayerController.networkUrl(
         uri,
         formatHint: isHls ? VideoFormat.hls : null,
+        httpHeaders: headers,
         videoPlayerOptions: VideoPlayerOptions(mixWithOthers: false),
       );
       next = player;
@@ -668,6 +713,20 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
       });
       await player.initialize().timeout(const Duration(seconds: 20));
       if (!mounted || generation != _playbackGeneration) return;
+      // IPTVIDN: sound but no picture usually means the master playlist only
+      // declared audio. Retry once with its first variant (media playlist).
+      if (iptvPage != null && isHls && !variantTried &&
+          player.value.size.width <= 0) {
+        final variant = await IptvIdn.firstVariant(uri);
+        if (!mounted || generation != _playbackGeneration) return;
+        if (variant != null) {
+          variantRetry = Uri.tryParse(variant);
+          if (variantRetry != null) {
+            CrashReporter.stage('IPTVIDN audio-only, retrying first variant');
+            return; // `finally` releases this player before the retry
+          }
+        }
+      }
       setState(() {
         _controller = next;
         _playerLoading = false;
@@ -678,6 +737,8 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
       CrashReporter.stage('Native video player playback started');
     } catch (error, trace) {
       CrashReporter.error('Video player failure', error, trace);
+      // An expired IPTVIDN token: look the stream up again next time.
+      if (iptvPage != null) IptvIdn.forget(iptvPage);
       debugPrint('TV playback error: $error\n$trace');
       if (mounted && generation == _playbackGeneration) {
         setState(() {
@@ -696,6 +757,11 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
           debugPrint('Failed to release unusable TV player: $error');
         }
       }
+    }
+    final retry = variantRetry;
+    if (retry != null && mounted && generation == _playbackGeneration) {
+      await _startPlaybackSerial(retry, generation,
+          headers: headers, iptvPage: iptvPage, variantTried: true);
     }
   }
 

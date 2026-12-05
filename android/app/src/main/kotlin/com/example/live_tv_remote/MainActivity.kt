@@ -100,6 +100,9 @@ class MainActivity : FlutterActivity() {
         // In-app updater: GitHub Releases -> system package installer.
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "livetv_remote/updater")
             .setMethodCallHandler(AppUpdater(this))
+        // IPTVIDN server: hidden-WebView fallback for finding a channel's .m3u8.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "livetv_remote/iptvidn")
+            .setMethodCallHandler(IptvIdnResolver(this))
         remoteChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "livetv_remote/keys"

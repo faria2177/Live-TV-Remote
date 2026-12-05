@@ -9,6 +9,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import '../models/channel.dart';
 import 'm3u_parser.dart';
 import 'json_channel_parser.dart';
+import 'iptvidn.dart';
 
 class PlaylistFetchResult {
   const PlaylistFetchResult({required this.text, this.etag, this.notModified = false});
@@ -119,6 +120,11 @@ class PlaylistRepository {
   /// Auto-detects a JSON channel catalog or a traditional M3U playlist.
   List<TvChannel> parse(String source, {Uri? baseUri}) {
     final trimmed = source.replaceFirst('\uFEFF', '').trimLeft();
+    // Second server: the IPTVIDN home page (HTML), parsed into channels.
+    if (IptvIdn.isHost(baseUri) ||
+        (trimmed.startsWith('<') && IptvIdn.looksLikeHome(source))) {
+      return IptvIdn.parseHome(source);
+    }
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
       return const JsonChannelParser().parse(source, baseUri: baseUri);
     }
@@ -146,6 +152,9 @@ class PlaylistRepository {
       final request = await client.getUrl(uri).timeout(const Duration(seconds: 15));
       request.headers.set(HttpHeaders.acceptHeader, 'application/json, audio/x-mpegurl, */*');
       request.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
+      if (IptvIdn.isHost(uri)) {
+        IptvIdn.playHeaders.forEach(request.headers.set);
+      }
       if (etag != null && etag.isNotEmpty) {
         request.headers.set(HttpHeaders.ifNoneMatchHeader, etag);
       }
