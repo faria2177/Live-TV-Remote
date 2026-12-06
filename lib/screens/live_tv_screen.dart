@@ -891,6 +891,27 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
         headers: IptvIdn.playHeaders, iptvPage: pageUrl);
   }
 
+  /// Rangdhonu: resolve worker token to a real .m3u8 / .mpd, then play.
+  Future<void> _resolveRangdhonuAndPlay(String channelUrl, int generation) async {
+    _queuePlayerCleanup(); // stop the previous channel while resolving
+    String? stream;
+    try {
+      stream = await Rangdhonu.resolve(channelUrl);
+    } catch (error, stack) {
+      CrashReporter.error('Rangdhonu stream lookup', error, stack);
+    }
+    if (!mounted || generation != _playbackGeneration) return;
+    final uri = stream == null ? null : Uri.tryParse(stream);
+    if (uri == null) {
+      _handlePlaybackFailure(generation,
+          "Couldn't get this Rangdhonu channel's stream. "
+          'The channel may be offline or the Worker is unreachable.');
+      return;
+    }
+    await _playStream(uri, generation,
+        headers: Rangdhonu.playHeaders, iptvPage: channelUrl);
+  }
+
   void _queuePlayerCleanup() {
     _playbackTask = _playbackTask
         .catchError((Object error, StackTrace trace) {
