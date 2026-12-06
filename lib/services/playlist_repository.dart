@@ -170,6 +170,9 @@ class PlaylistRepository {
       if (IptvIdn.isHost(uri)) {
         IptvIdn.playHeaders.forEach(request.headers.set);
       }
+      if (Rangdhonu.isHost(uri)) {
+        Rangdhonu.applyHeaders(request.headers);
+      }
       if (etag != null && etag.isNotEmpty) {
         request.headers.set(HttpHeaders.ifNoneMatchHeader, etag);
       }
