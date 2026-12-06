@@ -16,6 +16,7 @@ import '../services/app_updater.dart';
 import '../services/channel_servers.dart';
 import '../services/hls_variants.dart';
 import '../services/iptvidn.dart';
+import '../services/rangdhonu.dart';
 import 'playlist_dialog.dart';
 import 'update_dialog.dart';
 
@@ -319,6 +320,11 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
         sourceUrl = IptvIdn.homeUrl;
         _playlistUrl = sourceUrl;
         CrashReporter.stage('IPTVIDN server selected');
+      }
+      if (storedUrl != null && Rangdhonu.isServerUrl(storedUrl)) {
+        sourceUrl = Rangdhonu.catalogUrl;
+        _playlistUrl = sourceUrl;
+        CrashReporter.stage('Rangdhonu server selected');
       }
       _preferredUrl = await _repository.loadLastChannelUrl();
       _preferredId = await _repository.loadLastChannelId();
@@ -647,6 +653,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
         'Server unavailable',
         "Couldn't load ${server.name}. "
         '${server == ChannelServer.iptvIdn ? 'IPTVIDN works only on a BDIX / ISP network. ' : ''}'
+        '${server == ChannelServer.rangdhonu ? 'Rangdhonu needs a working Worker connection. ' : ''}'
         'The current channels were kept.\n\n'
         '${'$error'.replaceFirst('HttpException: ', '').replaceFirst('FormatException: ', '')}',
       );
@@ -710,6 +717,10 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
       unawaited(_resolveIptvIdnAndPlay(item.url, generation));
       return;
     }
+    if (Rangdhonu.isChannelUrl(item.url)) {
+      unawaited(_resolveRangdhonuAndPlay(item.url, generation));
+      return;
+    }
     // All native player operations happen in the same queue. A rapid channel
     // change invalidates old requests without overlapping MediaCodec instances.
     unawaited(_playStream(uri, generation));
@@ -756,7 +767,10 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
     _failureHandledGeneration = generation;
     _watchdog?.cancel();
     final page = _streamIptvPage;
-    if (page != null) IptvIdn.forget(page); // fetch a fresh token
+    if (page != null) {
+      if (IptvIdn.isChannelPage(page)) IptvIdn.forget(page);
+      if (Rangdhonu.isChannelUrl(page)) Rangdhonu.forget(page);
+    }
     if (_currentIndex >= 0 && _reconnectAttempts < _maxReconnects) {
       _reconnectAttempts++;
       final attempt = _reconnectAttempts;
@@ -956,7 +970,10 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
     } catch (error, trace) {
       CrashReporter.error('Video player failure', error, trace);
       // An expired IPTVIDN token: look the stream up again next time.
-      if (iptvPage != null) IptvIdn.forget(iptvPage);
+      if (iptvPage != null) {
+        if (IptvIdn.isChannelPage(iptvPage)) IptvIdn.forget(iptvPage);
+        if (Rangdhonu.isChannelUrl(iptvPage)) Rangdhonu.forget(iptvPage);
+      }
       debugPrint('TV playback error: $error\n$trace');
       if (mounted && generation == _playbackGeneration) {
         _handlePlaybackFailure(generation,
