@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/channel.dart';
 import '../services/channel_servers.dart';
+import '../services/hls_variants.dart';
 
 class PlaylistSelection {
   const PlaylistSelection({
@@ -344,4 +345,85 @@ class SettingsTile extends StatelessWidget {
           ]),
         ),
       );
+}
+
+/// Video quality of the current channel. Pops the chosen height (0 = Auto).
+class QualityDialog extends StatelessWidget {
+  const QualityDialog({
+    super.key,
+    required this.variants,
+    required this.selectedHeight,
+  });
+
+  final List<HlsVariant> variants;
+  final int selectedHeight;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget option(String title, String subtitle, int height) {
+      final selected = height == selectedHeight;
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 10),
+        child: _FocusSurface(
+          autofocus: selected,
+          selected: selected,
+          onPressed: () => Navigator.pop(context, height),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+            child: Row(children: <Widget>[
+              Icon(selected ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+                  color: selected ? _accent : const Color(0xFF5B6684)),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(title,
+                        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
+                    if (subtitle.isNotEmpty)
+                      Text(subtitle, style: const TextStyle(color: _muted, fontSize: 13)),
+                  ],
+                ),
+              ),
+            ]),
+          ),
+        ),
+      );
+    }
+
+    return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 64, vertical: 24),
+      backgroundColor: const Color(0xFF0E1322),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(26),
+        side: const BorderSide(color: Color(0xFF262F48)),
+      ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520, maxHeight: 620),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(26, 24, 26, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              const Text('Video quality',
+                  style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 4),
+              const Text('Remembered for this channel until the app closes',
+                  style: TextStyle(color: _muted)),
+              const SizedBox(height: 18),
+              option('Auto', 'Adjusts to your connection', 0),
+              for (final v in variants.where((v) => v.height > 0))
+                option('${v.height}p',
+                    [
+                      if (v.bandwidth > 0) v.label.split(' · ').last,
+                      if (v.isHevc) 'HEVC – may show no picture on some TVs',
+                    ].join(' · '),
+                    v.height),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

@@ -14,6 +14,7 @@ import '../services/screen_awake_policy.dart';
 import '../services/channel_search.dart';
 import '../services/app_updater.dart';
 import '../services/channel_servers.dart';
+import '../services/hls_variants.dart';
 import '../services/iptvidn.dart';
 import 'playlist_dialog.dart';
 import 'update_dialog.dart';
@@ -60,6 +61,22 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
   DateTime? _lastUpdateCheck;
   bool _updateBusy = false;
   bool _switchingServer = false;
+
+  // Auto-reconnect & stall watchdog (one decoder at a time: cheap TV chips
+  // cannot run a second hidden player).
+  int _reconnectAttempts = 0;
+  int _failureHandledGeneration = -1;
+  String? _reconnectNote;
+  Timer? _reconnectTimer;
+  Timer? _watchdog;
+  bool _audioOnly = false;
+
+  // Current stream (before quality selection) and per-channel quality.
+  Uri? _streamUri;
+  Map<String, String> _streamHeaders = const <String, String>{};
+  String? _streamIptvPage;
+  String? _streamKey;
+  final Map<String, int> _qualityByChannel = <String, int>{};
   String _appVersionLabel = '';
   final _focus = FocusNode(debugLabel: 'TV remote input');
   final _listScroll = ScrollController();
@@ -69,7 +86,8 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
 
   GuideSection _guideSection = GuideSection.channels;
   int _toolbarIndex = 0;
-  static const _guideActionCount = 5;
+  static const _guideActionCount = 6;
+  static const _maxReconnects = 5;
 
   List<TvChannel> _channels = <TvChannel>[];
   Set<String> _favorites = <String>{};
@@ -646,10 +664,17 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
     }
   }
 
-  void _tune(int target) {
+  void _tune(int target, {bool reconnect = false}) {
     if (!mounted || target < 0 || target >= _channels.length) return;
     CrashReporter.stage('Tuning channel ${target + 1} (without URL)');
     final generation = ++_playbackGeneration;
+    _watchdog?.cancel();
+    _reconnectTimer?.cancel();
+    if (!reconnect) {
+      _reconnectAttempts = 0;
+      _reconnectNote = null;
+    }
+    _audioOnly = false;
     _numberTimer?.cancel();
     final item = _channels[target];
     final uri = Uri.tryParse(item.url);
@@ -665,8 +690,12 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
     final identity = stableChannelKey(_channels, target);
     _preferredId = identity;
     _preferredUrl = item.url;
-    unawaited(_saveLastChannel(item.url, identity));
-    _showInfo();
+    _streamKey = identity;
+    _streamUri = null;
+    if (!reconnect) {
+      unawaited(_saveLastChannel(item.url, identity));
+      _showInfo();
+    }
     if (uri == null || !uri.hasScheme ||
         (uri.scheme != 'https' && uri.scheme != 'http')) {
       setState(() {
@@ -683,11 +712,148 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
     }
     // All native player operations happen in the same queue. A rapid channel
     // change invalidates old requests without overlapping MediaCodec instances.
+    unawaited(_playStream(uri, generation));
+  }
+
+  /// Remembers the channel's stream, applies the chosen quality, then queues
+  /// playback. All native player work stays in one serial queue.
+  Future<void> _playStream(Uri uri, int generation,
+      {Map<String, String> headers = const <String, String>{},
+      String? iptvPage}) async {
+    _streamUri = uri;
+    _streamHeaders = headers;
+    _streamIptvPage = iptvPage;
+    var target = uri;
+    var forceHls = false;
+    final wanted = _streamKey == null ? null : _qualityByChannel[_streamKey];
+    if (wanted != null && wanted > 0) {
+      try {
+        final variant = HlsVariants.pick(
+            await HlsVariants.fetch(uri, headers: headers), wanted);
+        if (variant != null) {
+          target = variant.uri;
+          forceHls = true;
+        }
+      } catch (error) {
+        debugPrint('Quality selection skipped: $error');
+      }
+    }
+    if (!mounted || generation != _playbackGeneration) return;
     _playbackTask = _playbackTask
         .catchError((Object error, StackTrace trace) {
           debugPrint('Player queue recovered: $error');
         })
-        .then((_) => _startPlaybackSerial(uri, generation));
+        .then((_) => _startPlaybackSerial(target, generation,
+            headers: headers, iptvPage: iptvPage, forceHls: forceHls,
+            variantTried: forceHls));
+  }
+
+  /// A stream error or stall: reconnect automatically (up to 5 times, with
+  /// growing pauses) before showing the error screen.
+  void _handlePlaybackFailure(int generation, String message) {
+    if (!mounted || generation != _playbackGeneration) return;
+    if (_failureHandledGeneration == generation) return;
+    _failureHandledGeneration = generation;
+    _watchdog?.cancel();
+    final page = _streamIptvPage;
+    if (page != null) IptvIdn.forget(page); // fetch a fresh token
+    if (_currentIndex >= 0 && _reconnectAttempts < _maxReconnects) {
+      _reconnectAttempts++;
+      final attempt = _reconnectAttempts;
+      CrashReporter.stage('Reconnect $attempt/$_maxReconnects: $message');
+      setState(() {
+        _reconnectNote = 'Reconnecting… ($attempt/$_maxReconnects)';
+        _playerLoading = true;
+        _playerError = null;
+      });
+      _syncScreenAwake();
+      _reconnectTimer?.cancel();
+      _reconnectTimer = Timer(Duration(seconds: (attempt * 2).clamp(1, 8)), () {
+        if (mounted && generation == _playbackGeneration) {
+          _tune(_currentIndex, reconnect: true);
+        }
+      });
+      return;
+    }
+    setState(() {
+      _reconnectNote = null;
+      _playerError = message;
+      _playerLoading = false;
+      _controller = null;
+    });
+    _syncScreenAwake();
+  }
+
+  /// Live video that stops moving for ~15 s counts as a failure.
+  void _startWatchdog(VideoPlayerController player, int generation) {
+    _watchdog?.cancel();
+    var last = player.value.position;
+    var still = 0;
+    var healthy = 0;
+    _watchdog = Timer.periodic(const Duration(seconds: 3), (timer) {
+      if (!mounted || generation != _playbackGeneration ||
+          !identical(_activePlayer, player)) {
+        timer.cancel();
+        return;
+      }
+      if (!_foreground) return;
+      final now = player.value.position;
+      if (now != last) {
+        last = now;
+        still = 0;
+        // Ten healthy checks (30 s): forget earlier reconnect attempts.
+        if (++healthy >= 10 && _reconnectAttempts > 0) _reconnectAttempts = 0;
+        return;
+      }
+      healthy = 0;
+      if (++still >= 5) {
+        timer.cancel();
+        _handlePlaybackFailure(generation, 'The stream stopped. Please try again.');
+      }
+    });
+  }
+
+  /// Guide toolbar / → twice: choose the video quality of the current channel.
+  Future<void> _openQualityPicker() async {
+    final uri = _streamUri;
+    final key = _streamKey;
+    if (_dialogOpen || uri == null || key == null || _currentIndex < 0) {
+      if (uri == null) {
+        await _showMessage('Video quality', 'Start a channel first.');
+      }
+      return;
+    }
+    List<HlsVariant> variants;
+    try {
+      variants = await HlsVariants.fetch(uri, headers: _streamHeaders);
+    } catch (error) {
+      await _showMessage('Video quality', "Couldn't read this channel's qualities.\n$error");
+      return;
+    }
+    if (!mounted) return;
+    if (variants.where((v) => v.height > 0).length < 2) {
+      await _showMessage('Video quality', 'This channel has only one quality.');
+      return;
+    }
+    setState(() => _dialogOpen = true);
+    final chosen = await showDialog<int>(
+      context: context,
+      barrierDismissible: true,
+      builder: (context) => QualityDialog(
+        variants: variants,
+        selectedHeight: _qualityByChannel[key] ?? 0,
+      ),
+    );
+    if (!mounted) return;
+    setState(() => _dialogOpen = false);
+    _focus.requestFocus();
+    if (chosen == null || chosen == (_qualityByChannel[key] ?? 0)) return;
+    if (chosen <= 0) {
+      _qualityByChannel.remove(key);
+    } else {
+      _qualityByChannel[key] = chosen;
+    }
+    _tune(_currentIndex, reconnect: true);
   }
 
   /// IPTVIDN: find the channel's real .m3u8 first, then play with Referer.
@@ -702,20 +868,13 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
     if (!mounted || generation != _playbackGeneration) return;
     final uri = stream == null ? null : Uri.tryParse(stream);
     if (uri == null) {
-      setState(() {
-        _playerLoading = false;
-        _playerError = "Couldn't find this IPTVIDN channel's stream. It may be "
-            'off-air, or this network is not connected to BDIX/ISP.';
-      });
-      _syncScreenAwake();
+      _handlePlaybackFailure(generation,
+          "Couldn't find this IPTVIDN channel's stream. It may be "
+          'off-air, or this network is not connected to BDIX/ISP.');
       return;
     }
-    _playbackTask = _playbackTask
-        .catchError((Object error, StackTrace trace) {
-          debugPrint('Player queue recovered: $error');
-        })
-        .then((_) => _startPlaybackSerial(uri, generation,
-            headers: IptvIdn.playHeaders, iptvPage: pageUrl));
+    await _playStream(uri, generation,
+        headers: IptvIdn.playHeaders, iptvPage: pageUrl);
   }
 
   void _queuePlayerCleanup() {
@@ -740,6 +899,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
   Future<void> _startPlaybackSerial(Uri uri, int generation,
       {Map<String, String> headers = const <String, String>{},
       String? iptvPage,
+      bool forceHls = false,
       bool variantTried = false}) async {
     CrashReporter.stage('Native video player initialization begin');
     // Dispose a previous player BEFORE allocating a new hardware decoder.
@@ -749,7 +909,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
     var ready = false;
     Uri? variantRetry;
     try {
-      final isHls = uri.path.toLowerCase().endsWith('.m3u8');
+      final isHls = forceHls || uri.path.toLowerCase().endsWith('.m3u8');
       final player = VideoPlayerController.networkUrl(
         uri,
         formatHint: isHls ? VideoFormat.hls : null,
@@ -761,36 +921,37 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
       player.addListener(() {
         if (!mounted || generation != _playbackGeneration) return;
         if (player.value.hasError && _playerError == null) {
-          setState(() {
-            _playerError = player.value.errorDescription ?? 'Stream playback error.';
-            _playerLoading = false;
-          });
-          _syncScreenAwake();
+          _handlePlaybackFailure(generation,
+              player.value.errorDescription ?? 'Stream playback error.');
         }
       });
       await player.initialize().timeout(const Duration(seconds: 20));
       if (!mounted || generation != _playbackGeneration) return;
-      // IPTVIDN: sound but no picture usually means the master playlist only
-      // declared audio. Retry once with its first variant (media playlist).
-      if (iptvPage != null && isHls && !variantTried &&
-          player.value.size.width <= 0) {
-        final variant = await IptvIdn.firstVariant(uri);
+      // Sound but no picture: the master playlist often hides the video in
+      // a variant, or uses HEVC. Retry once with a TV-friendly variant.
+      if (isHls && !variantTried && player.value.size.width <= 0) {
+        HlsVariant? variant;
+        try {
+          variant = HlsVariants.playableFallback(
+              await HlsVariants.fetch(uri, headers: headers));
+        } catch (_) {}
         if (!mounted || generation != _playbackGeneration) return;
-        if (variant != null) {
-          variantRetry = Uri.tryParse(variant);
-          if (variantRetry != null) {
-            CrashReporter.stage('IPTVIDN audio-only, retrying first variant');
-            return; // `finally` releases this player before the retry
-          }
+        if (variant != null && variant.uri != uri) {
+          variantRetry = variant.uri;
+          CrashReporter.stage('Audio-only stream, retrying a variant');
+          return; // `finally` releases this player before the retry
         }
       }
       setState(() {
         _controller = next;
         _playerLoading = false;
+        _reconnectNote = null;
+        _audioOnly = player.value.size.width <= 0;
       });
       _syncScreenAwake();
       await player.play();
       ready = true;
+      _startWatchdog(player, generation);
       CrashReporter.stage('Native video player playback started');
     } catch (error, trace) {
       CrashReporter.error('Video player failure', error, trace);
@@ -798,12 +959,8 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
       if (iptvPage != null) IptvIdn.forget(iptvPage);
       debugPrint('TV playback error: $error\n$trace');
       if (mounted && generation == _playbackGeneration) {
-        setState(() {
-          _playerError = 'Playback failed. Check the stream URL/TV codec.\n$error';
-          _playerLoading = false;
-          _controller = null;
-        });
-        _syncScreenAwake();
+        _handlePlaybackFailure(generation,
+            'Playback failed. Check the stream URL/TV codec.\n$error');
       }
     } finally {
       if (!ready && next != null) {
@@ -818,7 +975,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
     final retry = variantRetry;
     if (retry != null && mounted && generation == _playbackGeneration) {
       await _startPlaybackSerial(retry, generation,
-          headers: headers, iptvPage: iptvPage, variantTried: true);
+          headers: headers, iptvPage: iptvPage, forceHls: true, variantTried: true);
     }
   }
 
@@ -972,9 +1129,12 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
         unawaited(_openServerPicker());
         break;
       case 3:
-        unawaited(_openSettings());
+        unawaited(_openQualityPicker());
         break;
       case 4:
+        unawaited(_openSettings());
+        break;
+      case 5:
         setState(() => _drawerVisible = false);
         break;
     }
@@ -1055,6 +1215,8 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
     } else if (key == LogicalKeyboardKey.arrowRight) {
       if (_drawerVisible) {
         _moveGuideFocus(GuideDirection.right);
+      } else if (_infoVisible && _currentIndex >= 0) {
+        unawaited(_openQualityPicker()); // → twice
       } else {
         _showInfo();
       }
@@ -1083,6 +1245,8 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
     WidgetsBinding.instance.removeObserver(this);
     _refreshTimer?.cancel();
     _updateTimer?.cancel();
+    _reconnectTimer?.cancel();
+    _watchdog?.cancel();
     _infoTimer?.cancel();
     _numberTimer?.cancel();
     _playbackGeneration++;
@@ -1256,7 +1420,41 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
             ),
           ),
         if (_playerLoading)
-          const Center(child: CircularProgressIndicator(strokeWidth: 4)),
+          Center(
+            child: Column(mainAxisSize: MainAxisSize.min, children: <Widget>[
+              const CircularProgressIndicator(strokeWidth: 4),
+              if (_reconnectNote != null) ...<Widget>[
+                const SizedBox(height: 16),
+                Text(_reconnectNote!,
+                    style: const TextStyle(fontSize: 18, color: Color(0xFFE6E9F2))),
+              ],
+            ]),
+          ),
+        if (_audioOnly && video != null && !_playerLoading && _playerError == null)
+          Align(
+            alignment: Alignment.bottomCenter,
+            child: Container(
+              margin: const EdgeInsets.only(bottom: 40),
+              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+              constraints: const BoxConstraints(maxWidth: 720),
+              decoration: BoxDecoration(
+                color: const Color(0xEE2A2110),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: const Color(0xFFE0A43A)),
+              ),
+              child: const Row(mainAxisSize: MainAxisSize.min, children: <Widget>[
+                Icon(Icons.volume_up_rounded, color: Color(0xFFE0A43A)),
+                SizedBox(width: 12),
+                Flexible(
+                  child: Text(
+                    "Audio only: this TV can't show this channel's video "
+                    '(often HEVC/H.265). Press → twice to try another quality.',
+                    style: TextStyle(fontSize: 15.5),
+                  ),
+                ),
+              ]),
+            ),
+          ),
         if (_playerError != null)
           Center(
             child: Container(
@@ -1340,7 +1538,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
                   Text('${channel.group}  •  ${_channels.length} channels',
                       style: const TextStyle(fontSize: 15, color: Color(0xFFC1CEE3))),
                   const SizedBox(height: 6),
-                  const Text('CH +/− change  •  OK guide  •  F favorite  •  M playlists',
+                  const Text('CH +/− change  •  OK guide  •  → quality  •  0-9 channel number',
                       style: TextStyle(color: Color(0xFF91A2C4), fontSize: 13)),
                 ],
               ),
@@ -1477,12 +1675,18 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
               ),
               _guideAction(
                 index: 3,
+                icon: Icons.high_quality_rounded,
+                label: 'Video quality',
+                onPressed: () => unawaited(_openQualityPicker()),
+              ),
+              _guideAction(
+                index: 4,
                 icon: Icons.settings,
                 label: 'Settings',
                 onPressed: _openSettings,
               ),
               _guideAction(
-                index: 4,
+                index: 5,
                 icon: Icons.close,
                 label: 'Close channel guide',
                 onPressed: () => setState(() => _drawerVisible = false),
