@@ -10,6 +10,7 @@ import '../models/channel.dart';
 import 'm3u_parser.dart';
 import 'json_channel_parser.dart';
 import 'iptvidn.dart';
+import 'rangdhonu.dart';
 
 class PlaylistFetchResult {
   const PlaylistFetchResult({required this.text, this.etag, this.notModified = false});
@@ -120,6 +121,20 @@ class PlaylistRepository {
   /// Auto-detects a JSON channel catalog or a traditional M3U playlist.
   List<TvChannel> parse(String source, {Uri? baseUri}) {
     final trimmed = source.replaceFirst('\uFEFF', '').trimLeft();
+    final baseStr = baseUri?.toString() ?? '';
+
+    // Rangdhonu Worker catalog JSON
+    if (Rangdhonu.isServerUrl(baseStr) ||
+        (trimmed.startsWith('{') &&
+            source.contains('"channels"') &&
+            source.contains('"success"'))) {
+      try {
+        return Rangdhonu.parseCatalog(source);
+      } catch (_) {
+        // fall through to normal parsers
+      }
+    }
+
     // Second server: the IPTVIDN home page (HTML), parsed into channels.
     if (IptvIdn.isHost(baseUri) ||
         (trimmed.startsWith('<') && IptvIdn.looksLikeHome(source))) {

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'iptvidn.dart';
 import 'playlist_repository.dart';
+import 'rangdhonu.dart';
 
 /// Channel servers the user can switch between (guide toolbar / Settings).
 @immutable
@@ -36,12 +37,21 @@ class ChannelServer {
     icon: Icons.dns_rounded,
   );
 
-  static const all = <ChannelServer>[main, iptvIdn];
+  static const rangdhonu = ChannelServer(
+    id: 'rangdhonu',
+    name: 'Rangdhonu',
+    description: 'Rangdhonu Live TV channels',
+    url: Rangdhonu.catalogUrl,
+    icon: Icons.tv_rounded,
+  );
+
+  static const all = <ChannelServer>[main, iptvIdn, rangdhonu];
 
   /// The server a playlist URL belongs to (null for anything else).
   static ChannelServer? of(String url) {
     if (url == main.url) return main;
     if (IptvIdn.isServerUrl(url)) return iptvIdn;
+    if (Rangdhonu.isServerUrl(url)) return rangdhonu;
     return null;
   }
 }

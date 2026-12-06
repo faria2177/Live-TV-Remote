@@ -1,0 +1,341 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import '../models/channel.dart';
+
+/// Rangdhonu Live TV — Worker-based catalog + token streams.
+///
+/// Catalog:  GET {worker}/channels  →  { success, channels: [{ id, name, img, cat, url }, ...] }
+/// Stream:   channel.url = "rangdhonu://w1:KEY" or "rangdhonu://https://..."
+///           → GET {base}/api/token/KEY  →  { url, expires }
+///
+/// Matches the same pattern as [IptvIdn]: list is loaded into the guide;
+/// the real .m3u8 is resolved only when the user tunes a channel.
+class Rangdhonu {
+  Rangdhonu._();
+
+  /// Primary + fallback workers (same order as the web app).
+  static const workerBases = <String>[
+    'https://live.rangdhonu.live',
+    'https://live.indiansserials.com',
+  ];
+
+  /// Pseudo server URL stored as the playlist source when Rangdhonu is selected.
+  static const catalogUrl = 'https://live.indiansserials.com/channels';
+
+  static const scheme = 'rangdhonu';
+  static const userAgent =
+      'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) '
+      'Chrome/131 Mobile Safari/537.36';
+
+  static const playHeaders = <String, String>{
+    'User-Agent': userAgent,
+  };
+
+  /// Pretty names (from the web app). Missing keys fall back to raw name.
+  static const channelNames = <String, String>{
+    'ch1': 'BTV',
+    'ch2': 'BTV News',
+    'ch3': 'BTV Chattogram',
+    'ch4': 'Sangsad Television',
+    'ch5': 'NTV',
+    'ch6': 'Jamuna TV',
+    'ch7': 'Star News',
+    'ch8': 'Rangdhonu TV',
+    'ch9': 'Channel 1',
+    'ch10': 'Channel 24 HD',
+    'ch11': 'Ekattor TV',
+    'ch12': 'Independent TV',
+    'ch13': 'ATN News',
+    'ch14': 'Ekhon TV',
+    'ch15': 'Boishakhi TV',
+    'ch16': 'Channel 9',
+    'ch17': 'Bangla Vision',
+    'ch18': 'SA TV',
+    'ch19': 'Deepto TV',
+    'ch20': 'DBC News',
+    'ch21': 'Ananda TV',
+    'ch22': 'News 24',
+    'ch23': 'Maasranga TV',
+    'ch24': 'Channel I',
+    'ch25': 'Somoy TV',
+    'ch26': 'ATN Bangla TV',
+    'ch27': 'My Tv',
+    'ch28': 'Mohona Tv',
+    'ch29': 'Nagorik Tv',
+    'ch30': 'Bijoy Tv',
+    'ch31': 'Bangla Tv',
+    'ch32': 'Asian Tv',
+    'ch33': 'G TV',
+    'ch34': 'Movie Bangla',
+    'ch35': 'R TV',
+    'ch36': 'Desh TV',
+    'ch37': 'Ruposhi Bangla',
+    'ch38': 'Channel S',
+    'ch39': 'Ekushe TV',
+    'ch40': 'Global TV',
+    'ch41': 'Nexus TV',
+    'ch42': 'Green TV',
+    'ch43': 'T Sports',
+    'ch44': 'Eurosport HD',
+    'ch45': 'Sony LIV Sports 1',
+    'ch46': 'Bein Sports',
+    'ch47': 'A Sports',
+    'ch48': 'Star Sports 3',
+    'ch49': 'Willow TV',
+    'ch50': 'Star Sports 1',
+    'ch51': 'Star Sports 2',
+    'ch52': 'Star Sports SL 1',
+    'ch53': 'Star Sports SL 2',
+    'ch54': 'Unite8 Sports 1 HD',
+    'ch55': 'Unite8 Sports 2',
+    'ch56': 'PTV Sports',
+    'ch57': 'Sony Sports TEN 1',
+    'ch58': 'Sony Sports TEN 2',
+    'ch59': 'Sony Sports TEN 3',
+    'ch60': 'Sony Sports TEN 4',
+    'ch61': 'Sony Sports TEN 5',
+    'ch62': 'Ten Cricket',
+    'ch63': 'Zee Bangla',
+    'ch64': 'Zee Bangla 2',
+    'ch65': 'Star Jalsha',
+    'ch66': 'Star Jalsha 2',
+    'ch67': 'Jalsha Movies HD',
+    'ch68': 'Star Plus',
+    'ch69': 'COLORS BANGLA',
+    'ch70': 'Dangal TV',
+    'ch71': 'COLORS HD',
+    'ch72': 'COLORS TAMIL',
+    'ch73': 'SONY AATH',
+    'ch74': 'Zee Cinema HD',
+    'ch75': 'Colors Bangla Cinema',
+    'ch76': 'Enter 10 Bangla',
+    'ch77': 'Z Bangla Sonar',
+    'ch78': 'Sony Max',
+    'ch79': 'Sun Bangla',
+    'ch80': 'COLORS CINEPLEX',
+    'ch81': 'Jalsha Movies',
+    'ch82': '& TV',
+    'ch83': 'PictureTv',
+    'ch84': 'Zee Tv',
+    'ch85': 'ZB Cartoon TV',
+    'ch86': 'Sangeet Bangla',
+    'ch87': 'Sangeet Bhojpuri',
+    'ch88': '9XM Music',
+    'ch89': 'ZOOM Music',
+    'ch90': 'Music Mastii',
+    'ch91': 'Goldmines SD',
+    'ch92': 'Star Movies',
+    'ch93': 'Duronto TV',
+    'ch94': 'POGO',
+    'ch95': 'Discovery Kids',
+    'ch96': 'Cartoon Network',
+    'ch97': 'Nick',
+    'ch98': 'HungamaTV',
+    'ch99': 'Sony Sab HD',
+    'ch100': 'Sony YaY',
+    'ch101': 'Sony BBC Earth',
+    'ch102': 'Sony BBC Earth HINDI',
+    'ch103': 'Sony Max 2',
+    'ch104': 'Sony Pix',
+    'ch105': 'Discovery HD',
+    'ch106': 'Discovery Bangla',
+    'ch107': 'National Geographic',
+    'ch108': 'Sony Television',
+    'ch109': 'Sony Max HD',
+    'ch110': 'Sony Television HD',
+    'ch111': 'B4U Movie',
+    'ch112': 'HUM TV',
+    'ch113': 'HUM Sitaray',
+    'ch114': 'Animal Planet',
+    'ch115': 'Animal Planet HD',
+    'ch116': 'B4U Music',
+    'ch117': 'Zee Bollywood',
+    'ch118': 'Star Gold HD',
+    'ch119': 'Makkah Live',
+    'ch120': 'Sony Pal',
+    'ch121': 'Sony Wah',
+    'ch122': 'Sony Marathi',
+    'ch123': 'Sonic Bangla',
+    'ch124': 'Bein Sports 2',
+    'ch125': 'Bein Sports 3',
+    'ch126': 'Akash Aath',
+    'ch127': 'Star Gold 2',
+    'ch128': 'Star Movies Select HD',
+    'ch129': 'History TV 18 HD',
+    'ch130': 'Nat Geo Wild',
+    'ch131': 'Xplor HD',
+    'ch132': 'Travelxp',
+    'ch133': 'Premier Sports',
+    'ch134': 'Star Bharat',
+    'ch135': 'BBC Earth',
+    'ch136': 'Rangdhonu Sports',
+    'ch137': 'Makkah TV',
+    'ch138': 'VisionHDTV',
+    'ch139': 'Star Gold Select',
+    'ch140': 'Star Gold HD',
+    'ch141': 'Rajdhani tv',
+    'ch142': 'Biggboss',
+    'ch143': 'Star Gold Thrills',
+    'ch144': 'Star Gold Romance',
+    'ch145': 'DisneyJr',
+    'ch146': 'Star Vijay HD',
+    'ch147': 'MNX HD',
+    'ch148': 'NICK JR',
+    'ch149': 'ZEE TV HD',
+  };
+
+  static const _cacheTime = Duration(minutes: 10);
+  static final _resolved = <String, ({DateTime time, String url})>{};
+
+  /// True when [url] is the Rangdhonu catalog endpoint.
+  static bool isServerUrl(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return false;
+    return workerBases.any((b) {
+      final base = Uri.parse(b);
+      return uri.host == base.host && uri.path.endsWith('/channels');
+    });
+  }
+
+  /// True when [url] is a Rangdhonu channel stream key wrapper.
+  static bool isChannelUrl(String url) {
+    final uri = Uri.tryParse(url);
+    return uri != null && uri.scheme == scheme;
+  }
+
+  /// Extract the raw stream key (e.g. "w1:abc" or full https URL) from a channel url.
+  static String? streamKeyOf(String channelUrl) {
+    final uri = Uri.tryParse(channelUrl);
+    if (uri == null || uri.scheme != scheme) return null;
+    // rangdhonu://w1:KEY  or  rangdhonu://https://...
+    final host = uri.host;
+    final path = uri.path;
+    if (host.isEmpty && path.isEmpty) return null;
+    if (host.startsWith('http')) {
+      // rangdhonu://https//example.com/...  (double slash collapsed)
+      return 'https://${host}${path}${uri.hasQuery ? '?${uri.query}' : ''}';
+    }
+    if (path.isEmpty) return host; // rangdhonu://w1:KEY → host is empty in some parsers
+    // Standard: rangdhonu:w1:KEY  (no //) or rangdhonu://KEY
+    final full = channelUrl.substring(scheme.length + 1); // after "rangdhonu:"
+    if (full.startsWith('//')) return full.substring(2);
+    return full;
+  }
+
+  /// Build a channel URL from a worker stream key.
+  static String channelUrlFor(String streamKey) => '$scheme:$streamKey';
+
+  /// Parse the /channels JSON body into guide channels.
+  static List<TvChannel> parseCatalog(String jsonText) {
+    final data = jsonDecode(jsonText) as Map<String, dynamic>;
+    if (data['success'] != true) {
+      throw const FormatException('Rangdhonu catalog: success=false');
+    }
+    final list = data['channels'];
+    if (list is! List || list.isEmpty) {
+      throw const FormatException('Rangdhonu catalog: no channels');
+    }
+
+    final channels = <TvChannel>[];
+    for (final item in list) {
+      if (item is! Map) continue;
+      final map = Map<String, dynamic>.from(item);
+      final rawName = '${map['name'] ?? ''}';
+      final id = '${map['id'] ?? rawName}';
+      final display = channelNames[rawName] ?? rawName;
+      final logo = '${map['img'] ?? ''}';
+      final cat = '${map['cat'] ?? 'Other'}';
+      final streamKey = '${map['url'] ?? ''}';
+      if (streamKey.isEmpty || streamKey == '#') continue;
+
+      channels.add(TvChannel(
+        name: display,
+        url: channelUrlFor(streamKey),
+        group: cat.isEmpty ? 'Other' : cat,
+        logo: logo,
+        epgId: 'rangdhonu:$id',
+      ));
+    }
+    if (channels.isEmpty) {
+      throw const FormatException('Rangdhonu catalog: all channels empty');
+    }
+    return channels;
+  }
+
+  /// Real playable URL for a Rangdhonu channel URL, or null.
+  /// Cached ~8 minutes (tokens are usually short-lived).
+  static Future<String?> resolve(String channelUrl, {bool forceRefresh = false}) async {
+    final key = streamKeyOf(channelUrl);
+    if (key == null || key.isEmpty) return null;
+
+    final cached = _resolved[key];
+    if (!forceRefresh &&
+        cached != null &&
+        DateTime.now().difference(cached.time) < const Duration(minutes: 8)) {
+      return cached.url;
+    }
+
+    // Direct HTTP(S) stream — no token needed.
+    if (key.startsWith('http://') || key.startsWith('https://')) {
+      _resolved[key] = (time: DateTime.now(), url: key);
+      return key;
+    }
+
+    // w1:KEY or w2:KEY
+    final parts = key.split(':');
+    if (parts.length < 2) return null;
+    final prefix = parts[0];
+    final tokenKey = parts.sublist(1).join(':');
+    final baseIndex = prefix == 'w1' ? 0 : (prefix == 'w2' ? 1 : -1);
+    if (baseIndex < 0 || baseIndex >= workerBases.length) return null;
+
+    final bases = <String>[
+      workerBases[baseIndex],
+      ...workerBases.where((b) => b != workerBases[baseIndex]),
+    ];
+
+    for (final base in bases) {
+      try {
+        final tokenUrl = Uri.parse('$base/api/token/$tokenKey');
+        final body = await _getJson(tokenUrl);
+        final url = body['url']?.toString();
+        if (url != null && url.isNotEmpty) {
+          _resolved[key] = (time: DateTime.now(), url: url);
+          return url;
+        }
+      } catch (_) {
+        // try next worker
+      }
+    }
+    return null;
+  }
+
+  static void forget(String channelUrl) {
+    final key = streamKeyOf(channelUrl);
+    if (key != null) _resolved.remove(key);
+  }
+
+  static Future<Map<String, dynamic>> _getJson(Uri uri) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 12)
+      ..userAgent = userAgent;
+    try {
+      final request = await client.getUrl(uri).timeout(const Duration(seconds: 15));
+      request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+      request.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
+      final response = await request.close().timeout(const Duration(seconds: 20));
+      final text = await response
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .join()
+          .timeout(const Duration(seconds: 20));
+      if (response.statusCode != HttpStatus.ok) {
+        throw HttpException('Rangdhonu HTTP ${response.statusCode}');
+      }
+      return jsonDecode(text) as Map<String, dynamic>;
+    } finally {
+      client.close(force: true);
+    }
+  }
+}
