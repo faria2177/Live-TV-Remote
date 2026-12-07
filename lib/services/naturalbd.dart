@@ -24,10 +24,16 @@ class NaturalBd {
   static const homeUrl = 'http://naturalbd.com/live-tv.html';
   static const referer = 'http://naturalbd.com/';
 
-  static const playHeaders = <String, String>{
-    'Referer': referer,
-    'User-Agent': IptvIdn.userAgent,
-  };
+  /// Session cookie the site set while we read a channel page. The stream
+  /// token is issued for that session, so the player sends it back (like a
+  /// browser would), together with the same Referer and User-Agent.
+  static String _cookie = '';
+
+  static Map<String, String> get playHeaders => <String, String>{
+        'Referer': referer,
+        'User-Agent': IptvIdn.userAgent,
+        if (_cookie.isNotEmpty) 'Cookie': _cookie,
+      };
 
   /// Guide order of the site's sections.
   static const categoryOrder = <String>[
@@ -178,6 +184,22 @@ class NaturalBd {
 
   static void forget(String pageUrl) => _resolved.remove(pageUrl);
 
+  static void _rememberCookies(HttpClientResponse response) {
+    try {
+      if (response.cookies.isEmpty) return;
+      final jar = <String, String>{
+        for (final part in _cookie.split(';'))
+          if (part.contains('=')) part.split('=').first.trim(): part.substring(part.indexOf('=') + 1).trim(),
+      };
+      for (final c in response.cookies) {
+        jar[c.name] = c.value;
+      }
+      _cookie = jar.entries.map((e) => '${e.key}=${e.value}').join('; ');
+    } catch (_) {
+      // A malformed Set-Cookie header must not break stream lookup.
+    }
+  }
+
   /// What the last failed lookup saw (for Settings → Diagnostics).
   static String lastDiagnosis = '';
 
@@ -253,7 +275,9 @@ class NaturalBd {
       final request = await client.getUrl(uri).timeout(const Duration(seconds: 12));
       request.followRedirects = true;
       request.headers.set(HttpHeaders.refererHeader, referer);
+      if (_cookie.isNotEmpty) request.headers.set(HttpHeaders.cookieHeader, _cookie);
       final response = await request.close().timeout(const Duration(seconds: 15));
+      _rememberCookies(response);
       final body = await response
           .transform(const Utf8Decoder(allowMalformed: true))
           .join()

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:live_tv_remote/services/naturalbd.dart';
 import 'package:live_tv_remote/services/playlist_repository.dart';
@@ -59,5 +61,13 @@ void main() {
         'http://172.16.1.2:1935/live/btv/playlist');
     expect(NaturalBd.findStream('<img src="http://naturalbd.com/a.jpg"><script src="http://x/app.js"></script>', page),
         isNull);
+  });
+
+  test('real channel page (btv.html): token stream from the Video.js setup', () {
+    final html = File('test/fixtures/naturalbd_btv.html').readAsStringSync();
+    final page = Uri.parse('http://naturalbd.com/live-tv/btv.html');
+    final stream = NaturalBd.findStream(html, page)!;
+    expect(stream, startsWith('http://cdn.naturalbd.com:8083/btv/index.m3u8?token='));
+    expect(Uri.parse(stream).queryParameters['token'], isNotEmpty);
   });
 }

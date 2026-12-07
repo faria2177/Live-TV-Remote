@@ -924,6 +924,9 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
           maxAttempts: 1);
       return;
     }
+    CrashReporter.stage('NaturalBD stream ${uri.host}:${uri.port}${uri.path} '
+        'token=${uri.queryParameters.containsKey('token')} '
+        'cookie=${NaturalBd.playHeaders.containsKey('Cookie')}');
     await _playStream(uri, generation,
         headers: NaturalBd.playHeaders, iptvPage: pageUrl);
   }
