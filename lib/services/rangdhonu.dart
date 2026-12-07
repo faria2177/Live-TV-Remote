@@ -26,30 +26,29 @@ class Rangdhonu {
 
   static const scheme = 'rangdhonu';
   static const userAgent =
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-      '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+    '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-  static const origin = 'https://www.rangdhonu.live';
+/// ব্রাউজারে যে সাইট থেকে চ্যানেল চলে, সেই origin।
+static const origin = 'https://live.rangdhonu.live';
 
-  /// Headers needed so Cloudflare / the Worker accepts the request.
-  static const requestHeaders = <String, String>{
-    'User-Agent': userAgent,
-    'Accept': 'application/json, text/plain, */*',
-    'Accept-Language': 'en-US,en;q=0.9',
-    'Origin': origin,
-    'Referer': '$origin/',
-    'Sec-Fetch-Dest': 'empty',
-    'Sec-Fetch-Mode': 'cors',
-    'Sec-Fetch-Site': 'cross-site',
-    'Cache-Control': 'no-cache',
-  };
+static const requestHeaders = <String, String>{
+  'User-Agent': userAgent,
+  'Accept': 'application/json, text/plain, */*',
+  'Accept-Language': 'en-US,en;q=0.9',
+  'Origin': origin,
+  'Referer': '$origin/',
+  'Sec-Fetch-Dest': 'empty',
+  'Sec-Fetch-Mode': 'cors',
+  'Sec-Fetch-Site': 'cross-site',
+  'Cache-Control': 'no-cache',
+};
 
-  /// Headers for the media player (stream CDN).
-  static const playHeaders = <String, String>{
-    'User-Agent': userAgent,
-    'Referer': '$origin/',
-    'Origin': origin,
-  };
+static const playHeaders = <String, String>{
+  'User-Agent': userAgent,
+  'Referer': '$origin/',
+  'Origin': origin,
+};
 
   /// True when [uri] points at a Rangdhonu worker host.
   static bool isHost(Uri? uri) {
