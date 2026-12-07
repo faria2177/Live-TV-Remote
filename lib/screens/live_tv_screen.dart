@@ -772,7 +772,8 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
 
   /// A stream error or stall: reconnect automatically (up to 5 times, with
   /// growing pauses) before showing the error screen.
-  void _handlePlaybackFailure(int generation, String message) {
+  void _handlePlaybackFailure(int generation, String message,
+      {int maxAttempts = _maxReconnects}) {
     if (!mounted || generation != _playbackGeneration) return;
     if (_failureHandledGeneration == generation) return;
     _failureHandledGeneration = generation;
@@ -783,12 +784,12 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
       if (NaturalBd.isChannelPage(page)) NaturalBd.forget(page);
       if (Rangdhonu.isChannelUrl(page)) Rangdhonu.forget(page);
     }
-    if (_currentIndex >= 0 && _reconnectAttempts < _maxReconnects) {
+    if (_currentIndex >= 0 && _reconnectAttempts < maxAttempts) {
       _reconnectAttempts++;
       final attempt = _reconnectAttempts;
-      CrashReporter.stage('Reconnect $attempt/$_maxReconnects: $message');
+      CrashReporter.stage('Reconnect $attempt/$maxAttempts: $message');
       setState(() {
-        _reconnectNote = 'Reconnecting… ($attempt/$_maxReconnects)';
+        _reconnectNote = 'Reconnecting… ($attempt/$maxAttempts)';
         _playerLoading = true;
         _playerError = null;
       });
@@ -915,9 +916,12 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
     if (!mounted || generation != _playbackGeneration) return;
     final uri = stream == null ? null : Uri.tryParse(stream);
     if (uri == null) {
+      CrashReporter.stage('NaturalBD no stream: $pageUrl ${NaturalBd.lastDiagnosis}');
+      // A page without a stream will not fix itself: retry once, not 5x.
       _handlePlaybackFailure(generation,
           "Couldn't find this NaturalBD channel's stream. It may be "
-          'off-air, or this network is not connected to BDIX/ISP.');
+          'off-air, or this network is not connected to BDIX/ISP.',
+          maxAttempts: 1);
       return;
     }
     await _playStream(uri, generation,

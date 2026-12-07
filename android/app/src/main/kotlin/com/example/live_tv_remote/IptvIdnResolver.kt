@@ -37,6 +37,35 @@ class IptvIdnResolver(private val activity: Activity) : MethodChannel.MethodCall
         main.post { resolve(url, referer, result) }
     }
 
+    private val playerProbe = """
+        (function(){
+          try {
+            var v = document.querySelector('video');
+            var s = v && (v.currentSrc || v.src);
+            if (s && s.indexOf('blob:') !== 0) return s;
+            var so = document.querySelector('video source[src]');
+            if (so && so.src) return so.src;
+            if (window.jwplayer) { var p = jwplayer().getPlaylistItem(); if (p && p.file) return p.file; }
+            if (window.videojs && videojs.getPlayers) {
+              for (var k in videojs.getPlayers()) { var pl = videojs.getPlayers()[k]; if (pl && pl.currentSrc()) return pl.currentSrc(); }
+            }
+          } catch (e) {}
+          return '';
+        })()
+    """.trimIndent()
+
+    private fun pollPlayer(view: WebView?, done: AtomicBoolean, finish: (String?) -> Unit, tries: Int) {
+        if (view == null || done.get() || tries > 12) return
+        view.evaluateJavascript(playerProbe) { raw ->
+            val value = raw?.trim()?.removeSurrounding("\"")?.replace("\\/", "/") ?: ""
+            if (value.startsWith("http", ignoreCase = true)) {
+                finish(value)
+            } else {
+                main.postDelayed({ pollPlayer(view, done, finish, tries + 1) }, 1000)
+            }
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun resolve(url: String, referer: String, result: MethodChannel.Result) {
         val done = AtomicBoolean(false)
@@ -68,8 +97,16 @@ class IptvIdnResolver(private val activity: Activity) : MethodChannel.MethodCall
                         request: WebResourceRequest?
                     ): WebResourceResponse? {
                         val u = request?.url?.toString() ?: return null
-                        if (u.substringBefore("?").lowercase().endsWith(".m3u8")) finish(u)
+                        val path = u.substringBefore("?").lowercase()
+                        if (path.endsWith(".m3u8") || path.endsWith(".mpd")) finish(u)
                         return null
+                    }
+
+                    // Players that load media natively (<video src>, JW Player,
+                    // video.js) never request a .m3u8 through the WebView
+                    // client: ask the page what it is playing.
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        pollPlayer(view, done, ::finish, 0)
                     }
                 }
                 layout(0, 0, 1280, 720)

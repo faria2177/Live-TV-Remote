@@ -46,4 +46,18 @@ void main() {
         .parse(_home, baseUri: Uri.parse(NaturalBd.homeUrl));
     expect(channels, hasLength(4));
   });
+
+  test('finds streams in different player setups', () {
+    final page = Uri.parse('http://naturalbd.com/live-tv/btv.html');
+    expect(NaturalBd.findStream('<video src="http://10.0.0.5:8080/live/btv.m3u8"></video>', page),
+        'http://10.0.0.5:8080/live/btv.m3u8');
+    expect(NaturalBd.findStream('<video><source src="/streams/btv/index.mpd"></video>', page),
+        'http://naturalbd.com/streams/btv/index.mpd');
+    expect(NaturalBd.findStream('<video id="v"><source src="http://172.16.1.2/hls/btv" type="application/x-mpegURL"></video>', page),
+        'http://172.16.1.2/hls/btv');
+    expect(NaturalBd.findStream('jwplayer("p").setup({ file: "http://172.16.1.2:1935/live/btv/playlist" });', page),
+        'http://172.16.1.2:1935/live/btv/playlist');
+    expect(NaturalBd.findStream('<img src="http://naturalbd.com/a.jpg"><script src="http://x/app.js"></script>', page),
+        isNull);
+  });
 }

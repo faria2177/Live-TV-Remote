@@ -164,9 +164,11 @@ class NaturalBd {
       return cached.url;
     }
     String? found;
+    lastDiagnosis = '';
     try {
       found = await _fromHtml(Uri.parse(pageUrl), 0);
-    } catch (_) {
+    } catch (error) {
+      lastDiagnosis = 'page fetch failed: $error';
       found = null;
     }
     found ??= await _fromWebView(pageUrl);
@@ -176,10 +178,52 @@ class NaturalBd {
 
   static void forget(String pageUrl) => _resolved.remove(pageUrl);
 
+  /// What the last failed lookup saw (for Settings → Diagnostics).
+  static String lastDiagnosis = '';
+
+  static final _mpd = RegExp(r'''(https?:)?//[^\s"'<>\\]+?\.mpd[^\s"'<>\\]*''',
+      caseSensitive: false);
+  static final _mediaAttr = RegExp(
+      r'''<(?:video|source)\b[^>]*\bsrc\s*=\s*["']([^"']+)["']''',
+      caseSensitive: false);
+  static final _jsFile = RegExp(
+      r'''\b(?:file|src|source|url|stream_url|streamUrl|hls)\s*[:=]\s*["']((?:https?:)?//[^"']+)["']''',
+      caseSensitive: false);
+
+  /// Any playable stream in a page: .m3u8, .mpd, <video>/<source src>, or a
+  /// player setting like `file: "http://…"` (not images, scripts, pages).
+  static String? findStream(String html, Uri page) {
+    final hls = IptvIdn.findM3u8(html, page);
+    if (hls != null) return hls;
+    final text = html.replaceAll(r'\/', '/').replaceAll('&amp;', '&');
+    String abs(String u) => u.startsWith('//') ? '${page.scheme}:$u' : page.resolve(u).toString();
+    final mpd = _mpd.firstMatch(text)?.group(0);
+    if (mpd != null) return abs(mpd);
+    bool media(String u) {
+      final l = u.toLowerCase().split('?').first;
+      return !u.startsWith('blob:') &&
+          !RegExp(r'\.(jpe?g|png|gif|webp|svg|css|js|html?|php|ico|woff2?)$').hasMatch(l);
+    }
+    for (final m in _mediaAttr.allMatches(text)) {
+      final u = m.group(1)!.trim();
+      if (u.isNotEmpty && media(u)) return abs(u);
+    }
+    for (final m in _jsFile.allMatches(text)) {
+      final u = m.group(1)!.trim();
+      if (media(u)) return abs(u);
+    }
+    return null;
+  }
+
   static Future<String?> _fromHtml(Uri uri, int depth) async {
     final html = await _getText(uri);
-    final direct = IptvIdn.findM3u8(html, uri);
+    final direct = findStream(html, uri);
     if (direct != null) return direct;
+    if (depth == 0) {
+      lastDiagnosis = 'page ${html.length} B, '
+          'iframes ${IptvIdn.findIframes(html, uri).length}, '
+          'video tags ${RegExp('<video', caseSensitive: false).allMatches(html).length}';
+    }
     if (depth >= 2) return null;
     for (final frame in IptvIdn.findIframes(html, uri).take(3)) {
       try {
