@@ -703,6 +703,15 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
       unawaited(_saveLastChannel(item.url, identity));
       _showInfo();
     }
+    // Custom schemes need token/page resolution before any HTTP check.
+    if (IptvIdn.isChannelPage(item.url)) {
+      unawaited(_resolveIptvIdnAndPlay(item.url, generation));
+      return;
+    }
+    if (Rangdhonu.isChannelUrl(item.url)) {
+      unawaited(_resolveRangdhonuAndPlay(item.url, generation));
+      return;
+    }
     if (uri == null || !uri.hasScheme ||
         (uri.scheme != 'https' && uri.scheme != 'http')) {
       setState(() {
@@ -711,14 +720,6 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
       });
       _syncScreenAwake();
       _queuePlayerCleanup();
-      return;
-    }
-    if (IptvIdn.isChannelPage(item.url)) {
-      unawaited(_resolveIptvIdnAndPlay(item.url, generation));
-      return;
-    }
-    if (Rangdhonu.isChannelUrl(item.url)) {
-      unawaited(_resolveRangdhonuAndPlay(item.url, generation));
       return;
     }
     // All native player operations happen in the same queue. A rapid channel
