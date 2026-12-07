@@ -203,21 +203,39 @@ class NaturalBd {
     ];
   }
 
-  /// Finds headers the CDN accepts for [stream] (playlist and first media
-  /// file must load). Returns the first working set, else the browser set.
-  static Future<Map<String, String>> pickPlayHeaders(Uri stream, String pageUrl) async {
-    final tries = _candidates(pageUrl);
+  /// Finds a stream address and headers the CDN accepts (playlist and first
+  /// media file must load). Tries the page's address, then the same path on
+  /// port 80 (some networks block the CDN's custom port). A connection that
+  /// cannot be opened at all is not retried with other headers.
+  static Future<({Uri uri, Map<String, String> headers})> pickStream(
+      Uri stream, String pageUrl) async {
     final notes = <String>[];
-    for (final t in tries) {
-      final result = await _probe(stream, t.headers);
-      notes.add('${t.name}: $result');
-      if (result.startsWith('OK')) {
-        lastProbe = notes.join(' | ');
-        return t.headers;
+    try {
+      final ips = await InternetAddress.lookup(stream.host)
+          .timeout(const Duration(seconds: 4));
+      notes.add('dns ${stream.host} -> ${ips.map((a) => a.address).join(',')}');
+    } catch (error) {
+      notes.add('dns ${stream.host} failed: ${'$error'.split('\n').first}');
+    }
+    final addresses = <Uri>[
+      stream,
+      if (stream.hasPort && stream.port != 80) stream.replace(port: 80),
+    ];
+    final tries = _candidates(pageUrl);
+    for (final address in addresses) {
+      for (final t in tries) {
+        final result = await _probe(address, t.headers);
+        notes.add(':${address.port} ${t.name}: $result');
+        if (result.startsWith('OK')) {
+          lastProbe = notes.join(' | ');
+          return (uri: address, headers: t.headers);
+        }
+        // The server could not be reached at all: other headers won't help.
+        if (result.contains('SocketException') || result == 'timeout') break;
       }
     }
     lastProbe = notes.join(' | ');
-    return tries.first.headers;
+    return (uri: stream, headers: tries.first.headers);
   }
 
   static Future<String> _probe(Uri playlist, Map<String, String> headers) async {

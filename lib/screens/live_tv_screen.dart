@@ -929,10 +929,11 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
         'cookie=${NaturalBd.playHeaders.containsKey('Cookie')}');
     // Ask the CDN which browser-like headers it accepts before handing the
     // stream to the player (a refused request otherwise looks like a hang).
-    final headers = await NaturalBd.pickPlayHeaders(uri, pageUrl);
+    final picked = await NaturalBd.pickStream(uri, pageUrl);
     CrashReporter.stage('NaturalBD probe: ${NaturalBd.lastProbe}');
     if (!mounted || generation != _playbackGeneration) return;
-    await _playStream(uri, generation, headers: headers, iptvPage: pageUrl);
+    await _playStream(picked.uri, generation,
+        headers: picked.headers, iptvPage: pageUrl);
   }
 
   /// Rangdhonu: resolve worker token to a real .m3u8 / .mpd, then play.
