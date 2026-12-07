@@ -184,6 +184,91 @@ class NaturalBd {
 
   static void forget(String pageUrl) => _resolved.remove(pageUrl);
 
+  /// What the last stream probe saw (for Settings → Diagnostics).
+  static String lastProbe = '';
+
+  /// Header sets a browser could send for the CDN (video.js loads the
+  /// playlist cross-origin, so it also sends `Origin`). Tried in order.
+  static List<({String name, Map<String, String> headers})> _candidates(String pageUrl) {
+    final base = <String, String>{
+      'User-Agent': IptvIdn.userAgent,
+      'Origin': 'http://naturalbd.com',
+      'Accept': '*/*',
+    };
+    return [
+      (name: 'browser', headers: {...base, 'Referer': referer, if (_cookie.isNotEmpty) 'Cookie': _cookie}),
+      (name: 'page-referer', headers: {...base, 'Referer': pageUrl, if (_cookie.isNotEmpty) 'Cookie': _cookie}),
+      (name: 'no-cookie', headers: {...base, 'Referer': referer}),
+      (name: 'plain', headers: {'User-Agent': IptvIdn.userAgent}),
+    ];
+  }
+
+  /// Finds headers the CDN accepts for [stream] (playlist and first media
+  /// file must load). Returns the first working set, else the browser set.
+  static Future<Map<String, String>> pickPlayHeaders(Uri stream, String pageUrl) async {
+    final tries = _candidates(pageUrl);
+    final notes = <String>[];
+    for (final t in tries) {
+      final result = await _probe(stream, t.headers);
+      notes.add('${t.name}: $result');
+      if (result.startsWith('OK')) {
+        lastProbe = notes.join(' | ');
+        return t.headers;
+      }
+    }
+    lastProbe = notes.join(' | ');
+    return tries.first.headers;
+  }
+
+  static Future<String> _probe(Uri playlist, Map<String, String> headers) async {
+    try {
+      var text = await _fetchHead(playlist, headers, 64 * 1024);
+      if (!text.body.contains('#EXTM3U')) return 'playlist ${text.status}';
+      var current = playlist;
+      // Master playlist: follow the first variant.
+      if (text.body.contains('#EXT-X-STREAM-INF')) {
+        final lines = const LineSplitter().convert(text.body).map((l) => l.trim()).toList();
+        final i = lines.indexWhere((l) => l.startsWith('#EXT-X-STREAM-INF'));
+        final next = lines.skip(i + 1).firstWhere((l) => l.isNotEmpty && !l.startsWith('#'),
+            orElse: () => '');
+        if (next.isEmpty) return 'master without variant';
+        current = current.resolve(next);
+        text = await _fetchHead(current, headers, 64 * 1024);
+        if (!text.body.contains('#EXTM3U')) return 'variant ${text.status}';
+      }
+      final segment = const LineSplitter()
+          .convert(text.body)
+          .map((l) => l.trim())
+          .lastWhere((l) => l.isNotEmpty && !l.startsWith('#'), orElse: () => '');
+      if (segment.isEmpty) return 'OK (no segment listed)';
+      final seg = await _fetchHead(current.resolve(segment), headers, 2048);
+      return seg.status == 200 || seg.status == 206 ? 'OK' : 'segment ${seg.status}';
+    } on TimeoutException {
+      return 'timeout';
+    } catch (error) {
+      return '$error'.split('\n').first;
+    }
+  }
+
+  static Future<({int status, String body})> _fetchHead(
+      Uri uri, Map<String, String> headers, int maxBytes) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final request = await client.getUrl(uri).timeout(const Duration(seconds: 7));
+      request.followRedirects = true;
+      headers.forEach(request.headers.set);
+      final response = await request.close().timeout(const Duration(seconds: 8));
+      final bytes = <int>[];
+      await for (final chunk in response.timeout(const Duration(seconds: 6))) {
+        bytes.addAll(chunk);
+        if (bytes.length >= maxBytes) break;
+      }
+      return (status: response.statusCode, body: utf8.decode(bytes, allowMalformed: true));
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   static void _rememberCookies(HttpClientResponse response) {
     try {
       if (response.cookies.isEmpty) return;
