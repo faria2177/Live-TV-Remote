@@ -66,11 +66,13 @@ class NaturalBd {
 
   static final _section = RegExp(r'<section\b', caseSensitive: false);
   static final _title = RegExp(r'<h5\b[^>]*>([\s\S]*?)</h5>', caseSensitive: false);
-  static final _product = RegExp(r'''<div\b[^>]*\bclass\s*=\s*["'][^"']*\bproduct\b[^"']*["']''',
+  // Exactly class="product" (not product-image / product-title).
+  static final _product = RegExp(r'''<div\b[^>]*\bclass\s*=\s*["']\s*product\s*["']''',
       caseSensitive: false);
   static final _href = RegExp(r'''href\s*=\s*["']([^"']*/live-tv/[^"'/]+\.html)["']''',
       caseSensitive: false);
-  static final _img = RegExp(r'''<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']''', caseSensitive: false);
+  static final _imgTag = RegExp(r'<img\b[^>]*>', caseSensitive: false);
+  static final _src = RegExp(r'''\bsrc\s*=\s*["']([^"']+)["']''', caseSensitive: false);
   static final _alt = RegExp(r'''\balt\s*=\s*["']([^"']*)["']''', caseSensitive: false);
   static final _name = RegExp(r'''font-size-1["'][^>]*>\s*([^<]+?)\s*<''', caseSensitive: false);
 
@@ -110,16 +112,17 @@ class NaturalBd {
         if (!isChannelPage(url.toString())) continue;
         final slug = url.pathSegments.last.replaceAll('.html', '').toLowerCase();
         if (!info.containsKey(slug)) {
-          final img = _img.firstMatch(item);
+          final img = _imgTag.firstMatch(item)?.group(0);
+          final src = img == null ? null : _src.firstMatch(img)?.group(1);
           var logo = '';
-          if (img != null) {
+          if (src != null) {
             try {
-              logo = base.resolve(_clean(img.group(1)!).replaceAll(' ', '%20')).toString();
+              logo = base.resolve(_clean(src).replaceAll(' ', '%20')).toString();
             } catch (_) {}
           }
           var name = _clean(_name.firstMatch(item)?.group(1) ?? '');
           if (name.isEmpty && img != null) {
-            name = _clean(_alt.firstMatch(img.group(0)!)?.group(1) ?? '');
+            name = _clean(_alt.firstMatch(img)?.group(1) ?? '');
           }
           if (name.isEmpty) name = slug;
           info[slug] = (url: url.toString(), name: name, logo: logo);
