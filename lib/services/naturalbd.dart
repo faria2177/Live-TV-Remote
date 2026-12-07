@@ -217,15 +217,34 @@ class NaturalBd {
     } catch (error) {
       notes.add('dns ${stream.host} failed: ${'$error'.split('\n').first}');
     }
-    final addresses = <Uri>[
-      stream,
-      if (stream.hasPort && stream.port != 80) stream.replace(port: 80),
+    // Public DNS can return a wrong address for cdn.naturalbd.com (BDIX
+    // ISPs answer it locally). The CDN may live on the same server as the
+    // website, which this TV can reach: try that IP with the CDN Host header.
+    final addresses = <({Uri uri, String? host})>[
+      (uri: stream, host: null),
+      if (stream.hasPort && stream.port != 80) (uri: stream.replace(port: 80), host: null),
     ];
+    try {
+      final site = await InternetAddress.lookup(host).timeout(const Duration(seconds: 4));
+      final v4 = site.where((a) => a.type == InternetAddressType.IPv4).toList();
+      if (v4.isNotEmpty) {
+        notes.add('dns $host -> ${v4.first.address}');
+        addresses.add((
+          uri: stream.replace(host: v4.first.address),
+          host: stream.hasPort ? '${stream.host}:${stream.port}' : stream.host,
+        ));
+      }
+    } catch (_) {}
     final tries = _candidates(pageUrl);
-    for (final address in addresses) {
-      for (final t in tries) {
+    for (final entry in addresses) {
+      final address = entry.uri;
+      for (final base in tries) {
+        final t = (
+          name: entry.host == null ? base.name : 'site-ip ${base.name}',
+          headers: {...base.headers, if (entry.host != null) 'Host': entry.host!},
+        );
         final result = await _probe(address, t.headers);
-        notes.add(':${address.port} ${t.name}: $result');
+        notes.add('${address.host}:${address.port} ${t.name}: $result');
         if (result.startsWith('OK')) {
           lastProbe = notes.join(' | ');
           return (uri: address, headers: t.headers);
