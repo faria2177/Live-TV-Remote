@@ -16,6 +16,7 @@ import '../services/app_updater.dart';
 import '../services/channel_servers.dart';
 import '../services/hls_variants.dart';
 import '../services/iptvidn.dart';
+import '../services/naturalbd.dart';
 import '../services/rangdhonu.dart';
 import 'playlist_dialog.dart';
 import 'update_dialog.dart';
@@ -320,6 +321,11 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
         sourceUrl = IptvIdn.homeUrl;
         _playlistUrl = sourceUrl;
         CrashReporter.stage('IPTVIDN server selected');
+      }
+      if (storedUrl != null && NaturalBd.isServerUrl(storedUrl)) {
+        sourceUrl = NaturalBd.homeUrl;
+        _playlistUrl = sourceUrl;
+        CrashReporter.stage('NaturalBD server selected');
       }
       if (storedUrl != null && Rangdhonu.isServerUrl(storedUrl)) {
         sourceUrl = Rangdhonu.catalogUrl;
@@ -708,6 +714,10 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
       unawaited(_resolveIptvIdnAndPlay(item.url, generation));
       return;
     }
+    if (NaturalBd.isChannelPage(item.url)) {
+      unawaited(_resolveNaturalBdAndPlay(item.url, generation));
+      return;
+    }
     if (Rangdhonu.isChannelUrl(item.url)) {
       unawaited(_resolveRangdhonuAndPlay(item.url, generation));
       return;
@@ -770,6 +780,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
     final page = _streamIptvPage;
     if (page != null) {
       if (IptvIdn.isChannelPage(page)) IptvIdn.forget(page);
+      if (NaturalBd.isChannelPage(page)) NaturalBd.forget(page);
       if (Rangdhonu.isChannelUrl(page)) Rangdhonu.forget(page);
     }
     if (_currentIndex >= 0 && _reconnectAttempts < _maxReconnects) {
@@ -892,6 +903,27 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
         headers: IptvIdn.playHeaders, iptvPage: pageUrl);
   }
 
+  /// NaturalBD: find the channel page's .m3u8, then play with Referer.
+  Future<void> _resolveNaturalBdAndPlay(String pageUrl, int generation) async {
+    _queuePlayerCleanup(); // stop the previous channel while resolving
+    String? stream;
+    try {
+      stream = await NaturalBd.resolve(pageUrl);
+    } catch (error, stack) {
+      CrashReporter.error('NaturalBD stream lookup', error, stack);
+    }
+    if (!mounted || generation != _playbackGeneration) return;
+    final uri = stream == null ? null : Uri.tryParse(stream);
+    if (uri == null) {
+      _handlePlaybackFailure(generation,
+          "Couldn't find this NaturalBD channel's stream. It may be "
+          'off-air, or this network is not connected to BDIX/ISP.');
+      return;
+    }
+    await _playStream(uri, generation,
+        headers: NaturalBd.playHeaders, iptvPage: pageUrl);
+  }
+
   /// Rangdhonu: resolve worker token to a real .m3u8 / .mpd, then play.
   Future<void> _resolveRangdhonuAndPlay(String channelUrl, int generation) async {
     _queuePlayerCleanup(); // stop the previous channel while resolving
@@ -994,6 +1026,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
       // An expired IPTVIDN token: look the stream up again next time.
       if (iptvPage != null) {
         if (IptvIdn.isChannelPage(iptvPage)) IptvIdn.forget(iptvPage);
+        if (NaturalBd.isChannelPage(iptvPage)) NaturalBd.forget(iptvPage);
         if (Rangdhonu.isChannelUrl(iptvPage)) Rangdhonu.forget(iptvPage);
       }
       debugPrint('TV playback error: $error\n$trace');

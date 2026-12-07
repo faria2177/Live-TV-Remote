@@ -87,19 +87,11 @@ class SettingsDialog extends StatelessWidget {
                 ]),
                 const SizedBox(height: 26),
                 const _SectionLabel('CHANNEL SERVER'),
-                Row(children: <Widget>[
-                  for (final server in ChannelServer.all) ...<Widget>[
-                    if (server != ChannelServer.all.first) const SizedBox(width: 14),
-                    Expanded(
-                      child: ServerCard(
-                        server: server,
-                        selected: server == current,
-                        autofocus: server == (current ?? ChannelServer.main),
-                        onPressed: () => Navigator.pop(context, server),
-                      ),
-                    ),
-                  ],
-                ]),
+                ServerGrid(
+                  current: current,
+                  focus: current ?? ChannelServer.main,
+                  onPick: (server) => Navigator.pop(context, server),
+                ),
                 const SizedBox(height: 24),
                 const _SectionLabel('CHANNELS'),
                 SettingsTile(
@@ -164,27 +156,57 @@ class ServerPickerDialog extends StatelessWidget {
               const Text('Choose where channels are loaded from',
                   style: TextStyle(color: _muted)),
               const SizedBox(height: 20),
-              Row(children: <Widget>[
-                for (final server in ChannelServer.all) ...<Widget>[
-                  if (server != ChannelServer.all.first) const SizedBox(width: 14),
-                  Expanded(
-                    child: ServerCard(
-                      server: server,
-                      selected: server == current,
-                      // Focus the OTHER server: one OK press switches.
-                      autofocus: current == null
-                          ? server == ChannelServer.main
-                          : server != current,
-                      onPressed: () => Navigator.pop(context, server),
-                    ),
-                  ),
-                ],
-              ]),
+              ServerGrid(
+                current: current,
+                // Focus the next server: one OK press switches.
+                focus: current == null
+                    ? ChannelServer.main
+                    : ChannelServer.all[(ChannelServer.all.indexOf(current) + 1) %
+                        ChannelServer.all.length],
+                onPick: (server) => Navigator.pop(context, server),
+              ),
             ],
           ),
         ),
       ),
     );
+  }
+}
+
+/// Server cards, two per row (room for more servers on a TV screen).
+class ServerGrid extends StatelessWidget {
+  const ServerGrid({
+    super.key,
+    required this.current,
+    required this.focus,
+    required this.onPick,
+  });
+
+  final ChannelServer? current;
+  final ChannelServer focus;
+  final ValueChanged<ChannelServer> onPick;
+
+  @override
+  Widget build(BuildContext context) {
+    const all = ChannelServer.all;
+    final rows = <Widget>[];
+    for (var i = 0; i < all.length; i += 2) {
+      Widget card(ChannelServer server) => ServerCard(
+            server: server,
+            selected: server == current,
+            autofocus: server == focus,
+            onPressed: () => onPick(server),
+          );
+      rows.add(Padding(
+        padding: EdgeInsets.only(top: i == 0 ? 0 : 14),
+        child: Row(children: <Widget>[
+          Expanded(child: card(all[i])),
+          const SizedBox(width: 14),
+          Expanded(child: i + 1 < all.length ? card(all[i + 1]) : const SizedBox()),
+        ]),
+      ));
+    }
+    return Column(mainAxisSize: MainAxisSize.min, children: rows);
   }
 }
 

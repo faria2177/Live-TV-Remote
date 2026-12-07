@@ -10,6 +10,7 @@ import '../models/channel.dart';
 import 'm3u_parser.dart';
 import 'json_channel_parser.dart';
 import 'iptvidn.dart';
+import 'naturalbd.dart';
 import 'rangdhonu.dart';
 
 class PlaylistFetchResult {
@@ -135,6 +136,11 @@ class PlaylistRepository {
       }
     }
 
+    // NaturalBD live-tv.html (HTML), parsed into channels by section.
+    if (NaturalBd.isHost(baseUri) ||
+        (trimmed.startsWith('<') && NaturalBd.looksLikeHome(source))) {
+      return NaturalBd.parseHome(source);
+    }
     // Second server: the IPTVIDN home page (HTML), parsed into channels.
     if (IptvIdn.isHost(baseUri) ||
         (trimmed.startsWith('<') && IptvIdn.looksLikeHome(source))) {
@@ -169,6 +175,9 @@ class PlaylistRepository {
       request.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
       if (IptvIdn.isHost(uri)) {
         IptvIdn.playHeaders.forEach(request.headers.set);
+      }
+      if (NaturalBd.isHost(uri)) {
+        NaturalBd.playHeaders.forEach(request.headers.set);
       }
       if (Rangdhonu.isHost(uri)) {
         Rangdhonu.applyHeaders(request.headers);

@@ -1,0 +1,222 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+
+import '../models/channel.dart';
+import 'iptvidn.dart';
+
+/// NaturalBD (naturalbd.com) — BDIX/ISP media server, like IPTVIDN.
+///
+/// Channel list: http://naturalbd.com/live-tv.html
+///   <section> … <div class="product"> … <a href=".../live-tv/btv.html">
+///   <img src=".../resizer.php?file=tv_image/btv.jpg…" alt="BTV"> …
+///   <h5 …>Sports</h5> </section>
+/// Every section is one category; "Featured" and "All TV Channels" only
+/// supply channels that appear in no other section.
+/// Stream: the channel page (and up to 2 nested iframes) is searched for an
+/// `.m3u8`; otherwise the hidden native WebView reports the first `.m3u8`.
+class NaturalBd {
+  NaturalBd._();
+
+  static const host = 'naturalbd.com';
+  static const homeUrl = 'http://naturalbd.com/live-tv.html';
+  static const referer = 'http://naturalbd.com/';
+
+  static const playHeaders = <String, String>{
+    'Referer': referer,
+    'User-Agent': IptvIdn.userAgent,
+  };
+
+  /// Guide order of the site's sections.
+  static const categoryOrder = <String>[
+    'Bangla',
+    'Sports',
+    'Indian Bangla',
+    'Entertainment',
+    'Indian',
+    'General',
+  ];
+  static const _otherCategory = 'Others';
+  static const _listOnly = <String>{'featured tv channels', 'all tv channels'};
+
+  static const _channel = MethodChannel('livetv_remote/iptvidn');
+  static const _cacheTime = Duration(minutes: 10);
+  static final _resolved = <String, ({DateTime time, String url})>{};
+
+  static bool isHost(Uri? uri) =>
+      uri != null && (uri.host == host || uri.host.endsWith('.$host'));
+
+  static bool isServerUrl(String url) {
+    final uri = Uri.tryParse(url);
+    return isHost(uri) && uri!.path == '/live-tv.html';
+  }
+
+  /// `/live-tv/<slug>.html` (not a `/live-tv/category/…` page).
+  static bool isChannelPage(String url) {
+    final uri = Uri.tryParse(url);
+    if (!isHost(uri)) return false;
+    final parts = uri!.pathSegments;
+    return parts.length == 2 && parts[0] == 'live-tv' && parts[1].endsWith('.html');
+  }
+
+  static bool looksLikeHome(String source) =>
+      source.contains('naturalbd.com/live-tv/') && source.contains('class="product"');
+
+  static final _section = RegExp(r'<section\b', caseSensitive: false);
+  static final _title = RegExp(r'<h5\b[^>]*>([\s\S]*?)</h5>', caseSensitive: false);
+  static final _product = RegExp(r'''<div\b[^>]*\bclass\s*=\s*["'][^"']*\bproduct\b[^"']*["']''',
+      caseSensitive: false);
+  static final _href = RegExp(r'''href\s*=\s*["']([^"']*/live-tv/[^"'/]+\.html)["']''',
+      caseSensitive: false);
+  static final _img = RegExp(r'''<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']''', caseSensitive: false);
+  static final _alt = RegExp(r'''\balt\s*=\s*["']([^"']*)["']''', caseSensitive: false);
+  static final _name = RegExp(r'''font-size-1["'][^>]*>\s*([^<]+?)\s*<''', caseSensitive: false);
+
+  static String _clean(String s) => s
+      .replaceAll('&amp;', '&')
+      .replaceAll('&#039;', "'")
+      .replaceAll('&quot;', '"')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+
+  /// Parses live-tv.html into guide channels grouped by the site's sections.
+  static List<TvChannel> parseHome(String html) {
+    final base = Uri.parse(homeUrl);
+    final starts = _section.allMatches(html).map((m) => m.start).toList();
+    if (starts.isEmpty) starts.add(0);
+    final order = <String>[]; // slugs in first-seen order
+    final info = <String, ({String url, String name, String logo})>{};
+    final category = <String, String>{};
+
+    for (var i = 0; i < starts.length; i++) {
+      final end = i + 1 < starts.length ? starts[i + 1] : html.length;
+      final block = html.substring(starts[i], end);
+      final heading = _clean(_title.firstMatch(block)?.group(1) ?? '');
+      final listOnly = heading.isEmpty || _listOnly.contains(heading.toLowerCase());
+      final products = _product.allMatches(block).map((m) => m.start).toList();
+      for (var p = 0; p < products.length; p++) {
+        final pEnd = p + 1 < products.length ? products[p + 1] : block.length;
+        final item = block.substring(products[p], pEnd);
+        final href = _href.firstMatch(item)?.group(1);
+        if (href == null) continue;
+        Uri url;
+        try {
+          url = base.resolve(href.trim());
+        } catch (_) {
+          continue;
+        }
+        if (!isChannelPage(url.toString())) continue;
+        final slug = url.pathSegments.last.replaceAll('.html', '').toLowerCase();
+        if (!info.containsKey(slug)) {
+          final img = _img.firstMatch(item);
+          var logo = '';
+          if (img != null) {
+            try {
+              logo = base.resolve(_clean(img.group(1)!).replaceAll(' ', '%20')).toString();
+            } catch (_) {}
+          }
+          var name = _clean(_name.firstMatch(item)?.group(1) ?? '');
+          if (name.isEmpty && img != null) {
+            name = _clean(_alt.firstMatch(img.group(0)!)?.group(1) ?? '');
+          }
+          if (name.isEmpty) name = slug;
+          info[slug] = (url: url.toString(), name: name, logo: logo);
+          order.add(slug);
+        }
+        if (!listOnly) category.putIfAbsent(slug, () => heading);
+      }
+    }
+    if (info.isEmpty) {
+      throw const FormatException('No NaturalBD channels found on the server page.');
+    }
+    int rank(String slug) {
+      final c = category[slug];
+      if (c == null) return categoryOrder.length + 1;
+      final i = categoryOrder.indexWhere((o) => o.toLowerCase() == c.toLowerCase());
+      return i < 0 ? categoryOrder.length : i;
+    }
+    final slugs = [...order]..sort((a, b) {
+        final r = rank(a).compareTo(rank(b));
+        return r != 0 ? r : order.indexOf(a).compareTo(order.indexOf(b));
+      });
+    return [
+      for (final slug in slugs)
+        TvChannel(
+          name: info[slug]!.name,
+          url: info[slug]!.url,
+          group: category[slug] ?? _otherCategory,
+          logo: info[slug]!.logo,
+          epgId: 'naturalbd:$slug',
+        ),
+    ];
+  }
+
+  /// Real stream URL of a channel page, or null. Cached 10 minutes.
+  static Future<String?> resolve(String pageUrl, {bool forceRefresh = false}) async {
+    final cached = _resolved[pageUrl];
+    if (!forceRefresh && cached != null &&
+        DateTime.now().difference(cached.time) < _cacheTime) {
+      return cached.url;
+    }
+    String? found;
+    try {
+      found = await _fromHtml(Uri.parse(pageUrl), 0);
+    } catch (_) {
+      found = null;
+    }
+    found ??= await _fromWebView(pageUrl);
+    if (found != null) _resolved[pageUrl] = (time: DateTime.now(), url: found);
+    return found;
+  }
+
+  static void forget(String pageUrl) => _resolved.remove(pageUrl);
+
+  static Future<String?> _fromHtml(Uri uri, int depth) async {
+    final html = await _getText(uri);
+    final direct = IptvIdn.findM3u8(html, uri);
+    if (direct != null) return direct;
+    if (depth >= 2) return null;
+    for (final frame in IptvIdn.findIframes(html, uri).take(3)) {
+      try {
+        final nested = await _fromHtml(frame, depth + 1);
+        if (nested != null) return nested;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  static Future<String?> _fromWebView(String pageUrl) async {
+    try {
+      return await _channel.invokeMethod<String>('resolveWithWebView', <String, String>{
+        'url': pageUrl,
+        'referer': referer,
+      }).timeout(const Duration(seconds: 25));
+    } catch (_) {
+      return null; // MissingPluginException in tests, timeouts, no WebView
+    }
+  }
+
+  static Future<String> _getText(Uri uri) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 10)
+      ..userAgent = IptvIdn.userAgent;
+    try {
+      final request = await client.getUrl(uri).timeout(const Duration(seconds: 12));
+      request.followRedirects = true;
+      request.headers.set(HttpHeaders.refererHeader, referer);
+      final response = await request.close().timeout(const Duration(seconds: 15));
+      final body = await response
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .join()
+          .timeout(const Duration(seconds: 20));
+      if (response.statusCode != HttpStatus.ok) {
+        throw HttpException('NaturalBD returned HTTP ${response.statusCode}');
+      }
+      return body;
+    } finally {
+      client.close(force: true);
+    }
+  }
+}
