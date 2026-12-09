@@ -46,11 +46,12 @@ class ChannelServer {
     icon: Icons.tv_rounded,
   );
 
+  // NaturalBD এখন TorongoPlus playlist থেকে লোড করবে
   static const naturalBd = ChannelServer(
     id: 'naturalbd',
     name: 'NaturalBD',
-    description: 'BDIX / ISP network channels',
-    url: NaturalBd.homeUrl,
+    description: 'TorongoPlus channels',
+    url: 'https://torongoplus.vercel.app/torongoplus-playlist.json',
     icon: Icons.cell_tower_rounded,
   );
 
@@ -60,7 +61,7 @@ class ChannelServer {
   static ChannelServer? of(String url) {
     if (url == main.url) return main;
     if (IptvIdn.isServerUrl(url)) return iptvIdn;
-    if (NaturalBd.isServerUrl(url)) return naturalBd;
+    if (url == naturalBd.url) return naturalBd;
     if (Rangdhonu.isServerUrl(url)) return rangdhonu;
     return null;
   }
