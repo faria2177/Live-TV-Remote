@@ -734,7 +734,16 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
     }
     // All native player operations happen in the same queue. A rapid channel
     // change invalidates old requests without overlapping MediaCodec instances.
-    unawaited(_playStream(uri, generation));
+    unawaited(_playStream(
+  uri,
+  generation,
+  headers: const {
+    'Referer': 'https://torongoplus.vercel.app/',
+    'Origin': 'https://torongoplus.vercel.app',
+    'User-Agent':
+        'Mozilla/5.0 (Linux; Android 11; Android TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  },
+));
   }
 
   /// Remembers the channel's stream, applies the chosen quality, then queues
