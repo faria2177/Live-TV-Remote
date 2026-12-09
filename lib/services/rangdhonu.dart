@@ -29,26 +29,28 @@ class Rangdhonu {
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
     '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-/// ব্রাউজারে যে সাইট থেকে চ্যানেল চলে, সেই origin।
-static const origin = 'https://live.rangdhonu.live';
+  /// Browser page origin (www) — stream CDN checks Referer against this.
+  static const origin = 'https://www.rangdhonu.live';
 
-static const requestHeaders = <String, String>{
-  'User-Agent': userAgent,
-  'Accept': 'application/json, text/plain, */*',
-  'Accept-Language': 'en-US,en;q=0.9',
-  'Origin': origin,
-  'Referer': '$origin/',
-  'Sec-Fetch-Dest': 'empty',
-  'Sec-Fetch-Mode': 'cors',
-  'Sec-Fetch-Site': 'cross-site',
-  'Cache-Control': 'no-cache',
-};
+  /// Headers for catalog + token API (Cloudflare / Worker).
+  static const requestHeaders = <String, String>{
+    'User-Agent': userAgent,
+    'Accept': 'application/json, text/plain, */*',
+    'Accept-Language': 'en-US,en;q=0.9',
+    'Origin': origin,
+    'Referer': '$origin/',
+    'Sec-Fetch-Dest': 'empty',
+    'Sec-Fetch-Mode': 'cors',
+    'Sec-Fetch-Site': 'cross-site',
+    'Cache-Control': 'no-cache',
+  };
 
-static const playHeaders = <String, String>{
-  'User-Agent': userAgent,
-  'Referer': '$origin/',
-  'Origin': origin,
-};
+  /// Headers for the media player (HLS/DASH CDN).
+  static const playHeaders = <String, String>{
+    'User-Agent': userAgent,
+    'Referer': '$origin/',
+    'Origin': origin,
+  };
 
   /// True when [uri] points at a Rangdhonu worker host.
   static bool isHost(Uri? uri) {
@@ -214,7 +216,7 @@ static const playHeaders = <String, String>{
     'ch149': 'ZEE TV HD',
   };
 
-  static const _tokenCacheTime = Duration(minutes: 8);
+  static const _tokenCacheTime = Duration(minutes: 4);
   static final _resolved = <String, ({DateTime time, String url})>{};
 
   /// True when [url] is the Rangdhonu catalog endpoint.
@@ -293,7 +295,7 @@ static const playHeaders = <String, String>{
   }
 
   /// Real playable URL for a Rangdhonu channel URL, or null.
-  /// Cached ~8 minutes (tokens are usually short-lived).
+  /// Cached ~4 minutes (tokens are usually short-lived).
   static Future<String?> resolve(String channelUrl, {bool forceRefresh = false}) async {
     final key = streamKeyOf(channelUrl);
     if (key == null || key.isEmpty) return null;
