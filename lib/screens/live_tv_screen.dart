@@ -110,6 +110,12 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
   String _playlistUrl = '';
   String? _preferredUrl;
   String? _preferredId;
+  // Resume the last channel automatically once per launch (see _restore).
+  bool _autoResumeAllowed = false;
+  bool _autoResumeDone = false;
+  bool _resumeGuardSet = false;
+  bool _userActedAtStartup = false;
+  Timer? _autoResumeTimer;
   String? _githubEtag;
   bool _hasValidatedOnlineCache = false;
   Set<String> _legacyFavoriteUrls = <String>{};
@@ -273,6 +279,8 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
 
   Future<dynamic> _handleNativeRemote(MethodCall call) async {
     if (call.method != 'onRemoteKey' || _dialogOpen) return null;
+    _userActedAtStartup = true;
+    _autoResumeTimer?.cancel();
     switch (call.arguments) {
       case 'channelUp':
         _changeChannel(1);
@@ -304,6 +312,32 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
     });
     _ensureHighlightedVisible();
     _syncScreenAwake();
+    _scheduleAutoResume(preferredIndex);
+  }
+
+  bool get _hasSavedChannel => _preferredId != null || _preferredUrl != null;
+
+  /// TV turned on again: continue the channel last watched on this server.
+  /// The guide is shown first (2 s) so a decoder crash cannot hide the UI;
+  /// any remote key cancels the resume.
+  void _scheduleAutoResume(int index) {
+    if (_autoResumeDone || !_autoResumeAllowed || !_hasSavedChannel) return;
+    final channels = _channels;
+    if (index < 0 || index >= channels.length) return;
+    final key = stableChannelKey(channels, index);
+    final matches = key == _preferredId || channels[index].url == _preferredUrl;
+    if (!matches) return;
+    _autoResumeDone = true;
+    _autoResumeTimer?.cancel();
+    _autoResumeTimer = Timer(const Duration(seconds: 2), () {
+      if (!mounted || _userActedAtStartup || _dialogOpen || _currentIndex >= 0) return;
+      if (index >= _channels.length || stableChannelKey(_channels, index) != key) return;
+      CrashReporter.stage('Auto-resume last channel ${index + 1}');
+      _resumeGuardSet = true;
+      unawaited(_repository.storeResumeGuard(true));
+      setState(() => _drawerVisible = false);
+      _tune(index);
+    });
   }
 
   /// GitHub wins on every launch: cached or bundled snapshots are displayed
@@ -334,6 +368,19 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
       }
       _preferredUrl = await _repository.loadLastChannelUrl();
       _preferredId = await _repository.loadLastChannelId();
+      // The channel last watched on THIS server wins over the global one.
+      final perServer = await _repository.loadLastChannelFor(sourceUrl);
+      if (perServer.id != null || perServer.url != null) {
+        _preferredId = perServer.id ?? _preferredId;
+        _preferredUrl = perServer.url ?? _preferredUrl;
+      }
+      // Previous launch died while auto-resuming: show the guide this time.
+      final crashedWhileResuming = await _repository.loadResumeGuard();
+      _autoResumeAllowed = !crashedWhileResuming;
+      if (crashedWhileResuming) {
+        CrashReporter.stage('Auto-resume skipped: previous resume did not start');
+        unawaited(_repository.storeResumeGuard(false));
+      }
       _legacyFavoriteUrls = await _repository.loadFavorites();
       _favorites = await _repository.loadFavoriteIds();
       if (!mounted) return;
@@ -490,14 +537,15 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
   }
 
   Future<void> _setPlaylist(PlaylistSelection selection,
-      {bool fromRefresh = false}) async {
+      {bool fromRefresh = false, String? preferredKey}) async {
     if (!fromRefresh) _selectionEpoch++;
     if (!mounted) return;
     final oldChannels = _channels;
     final oldIndex = _currentIndex;
     final oldUrl = _currentChannel?.url;
-    final activeKey = oldIndex >= 0 && oldIndex < oldChannels.length
-        ? stableChannelKey(oldChannels, oldIndex) : _preferredId;
+    final activeKey = preferredKey ??
+        (oldIndex >= 0 && oldIndex < oldChannels.length
+            ? stableChannelKey(oldChannels, oldIndex) : _preferredId);
     final matchingIndex = channelIndexForKey(selection.channels, activeKey);
     final oldVisible = _visibleIndices;
     final oldHighlightKey = _drawerVisible && _highlightIndex < oldVisible.length
@@ -649,7 +697,18 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
       final channels = _repository.parse(text, baseUri: Uri.parse(server.url));
       if (channels.isEmpty) throw const FormatException('No channels found.');
       if (!mounted) return;
-      await _setPlaylist(PlaylistSelection(text: text, url: server.url, channels: channels));
+      // Open the channel last watched on this server, not the other server's.
+      final remembered = await _repository.loadLastChannelFor(server.url);
+      var preferredKey = remembered.id;
+      if (preferredKey == null && remembered.url != null) {
+        final i = channels.indexWhere((c) => c.url == remembered.url);
+        if (i >= 0) preferredKey = stableChannelKey(channels, i);
+      }
+      if (!mounted) return;
+      await _setPlaylist(
+        PlaylistSelection(text: text, url: server.url, channels: channels),
+        preferredKey: preferredKey ?? '',
+      );
       if (mounted) setState(() => _onlineConfirmed = true);
     } catch (error, stack) {
       CrashReporter.error('Server switch ${server.id}', error, stack);
@@ -672,6 +731,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
     try {
       await _repository.storeLastChannelId(identity);
       await _repository.storeLastChannel(url);
+      await _repository.storeLastChannelFor(_playlistUrl, identity, url);
     } catch (error) {
       debugPrint('Cannot remember channel: $error');
     }
@@ -1042,6 +1102,10 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
       ready = true;
       _startWatchdog(player, generation);
       CrashReporter.stage('Native video player playback started');
+      if (_resumeGuardSet) {
+        _resumeGuardSet = false;
+        unawaited(_repository.storeResumeGuard(false));
+      }
     } catch (error, trace) {
       CrashReporter.error('Video player failure', error, trace);
       // An expired IPTVIDN token: look the stream up again next time.
@@ -1277,6 +1341,11 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
 
   KeyEventResult _handleKey(FocusNode node, KeyEvent event) {
     if (_dialogOpen || event is! KeyDownEvent) return KeyEventResult.ignored;
+    // Any remote key at startup means the viewer is choosing: no auto-resume.
+    if (!_userActedAtStartup) {
+      _userActedAtStartup = true;
+      _autoResumeTimer?.cancel();
+    }
     final key = event.logicalKey;
     // While the TV IME is active the TextField must receive typing, arrows,
     // deletion and OK. Otherwise the global remote handler would switch TV
@@ -1337,6 +1406,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _refreshTimer?.cancel();
+    _autoResumeTimer?.cancel();
     _updateTimer?.cancel();
     _reconnectTimer?.cancel();
     _watchdog?.cancel();

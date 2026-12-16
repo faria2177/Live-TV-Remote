@@ -64,6 +64,37 @@ class PlaylistRepository {
     return prefs.getString(_channelIdKey);
   }
 
+  /// Last channel remembered separately for each server (catalog URL).
+  Future<({String? id, String? url})> loadLastChannelFor(String serverUrl) async {
+    final prefs = await SharedPreferences.getInstance();
+    return (
+      id: prefs.getString('$_channelIdKey@$serverUrl'),
+      url: prefs.getString('$_channelKey@$serverUrl'),
+    );
+  }
+
+  Future<void> storeLastChannelFor(String serverUrl, String identity, String url) async {
+    if (serverUrl.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('$_channelIdKey@$serverUrl', identity);
+    await prefs.setString('$_channelKey@$serverUrl', url);
+  }
+
+  /// Set just before the last channel is resumed at launch and cleared once
+  /// playback starts. Still set on the next launch = the TV died while
+  /// resuming, so that launch shows the guide instead (crash safety).
+  static const _resumeGuardKey = 'startup_resume_pending_v1';
+
+  Future<bool> loadResumeGuard() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_resumeGuardKey) ?? false;
+  }
+
+  Future<void> storeResumeGuard(bool pending) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_resumeGuardKey, pending);
+  }
+
   Future<String?> loadGithubEtag() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getString(_etagKey);
