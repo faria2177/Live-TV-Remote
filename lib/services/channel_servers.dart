@@ -48,7 +48,7 @@ class ChannelServer {
   // NaturalBD এখন TorongoPlus playlist থেকে লোড করবে
   static const naturalBd = ChannelServer(
     id: 'naturalbd',
-    name: 'NaturalBD',
+    name: 'TonronGo',
     description: 'TorongoPlus channels',
     url: 'https://torongoplus.vercel.app/torongoplus-playlist.json',
     icon: Icons.cell_tower_rounded,
