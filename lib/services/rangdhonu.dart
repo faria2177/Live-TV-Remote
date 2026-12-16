@@ -26,10 +26,10 @@ class Rangdhonu {
 
   static const scheme = 'rangdhonu';
   static const userAgent =
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
-    '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
+      '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-  /// Browser page origin (www) — stream CDN checks Referer against this.
+  /// Browser page origin (www) — stream CDN / Cloudflare checks this.
   static const origin = 'https://www.rangdhonu.live';
 
   /// Headers for catalog + token API (Cloudflare / Worker).
@@ -39,17 +39,31 @@ class Rangdhonu {
     'Accept-Language': 'en-US,en;q=0.9',
     'Origin': origin,
     'Referer': '$origin/',
+    'Sec-Ch-Ua':
+        '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+    'Sec-Ch-Ua-Mobile': '?0',
+    'Sec-Ch-Ua-Platform': '"Windows"',
     'Sec-Fetch-Dest': 'empty',
     'Sec-Fetch-Mode': 'cors',
     'Sec-Fetch-Site': 'cross-site',
     'Cache-Control': 'no-cache',
   };
 
-  /// Headers for the media player (HLS/DASH CDN).
+  /// Headers for ExoPlayer (proxy-stream playlist + every segment).
+  /// Without Sec-Ch-Ua Cloudflare returns 403 → app shows Reconnecting.
   static const playHeaders = <String, String>{
     'User-Agent': userAgent,
-    'Referer': '$origin/',
+    'Accept': '*/*',
+    'Accept-Language': 'en-US,en;q=0.9',
     'Origin': origin,
+    'Referer': '$origin/',
+    'Sec-Ch-Ua':
+        '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+    'Sec-Ch-Ua-Mobile': '?0',
+    'Sec-Ch-Ua-Platform': '"Windows"',
+    'Sec-Fetch-Dest': 'empty',
+    'Sec-Fetch-Mode': 'cors',
+    'Sec-Fetch-Site': 'cross-site',
   };
 
   /// True when [uri] points at a Rangdhonu worker host.
@@ -237,20 +251,11 @@ class Rangdhonu {
 
   /// Extract the raw stream key (e.g. "w1:abc" or full https URL) from a channel url.
   static String? streamKeyOf(String channelUrl) {
-    final uri = Uri.tryParse(channelUrl);
-    if (uri == null || uri.scheme != scheme) return null;
-    // rangdhonu://w1:KEY  or  rangdhonu://https://...
-    final host = uri.host;
-    final path = uri.path;
-    if (host.isEmpty && path.isEmpty) return null;
-    if (host.startsWith('http')) {
-      // rangdhonu://https//example.com/...  (double slash collapsed)
-      return 'https://$host$path${uri.hasQuery ? '?${uri.query}' : ''}';
-    }
-    if (path.isEmpty) return host; // rangdhonu://w1:KEY → host is empty in some parsers
-    // Standard: rangdhonu:w1:KEY  (no //) or rangdhonu://KEY
-    final full = channelUrl.substring(scheme.length + 1); // after "rangdhonu:"
-    if (full.startsWith('//')) return full.substring(2);
+    final trimmed = channelUrl.trim();
+    if (!trimmed.startsWith('$scheme:')) return null;
+    var full = trimmed.substring(scheme.length + 1); // after "rangdhonu:"
+    if (full.startsWith('//')) full = full.substring(2);
+    if (full.isEmpty) return null;
     return full;
   }
 
@@ -295,7 +300,7 @@ class Rangdhonu {
   }
 
   /// Real playable URL for a Rangdhonu channel URL, or null.
-  /// Cached ~4 minutes (tokens are usually short-lived).
+  /// Cached ~4 minutes (tokens are short-lived; pass [forceRefresh] after a 403).
   static Future<String?> resolve(String channelUrl, {bool forceRefresh = false}) async {
     final key = streamKeyOf(channelUrl);
     if (key == null || key.isEmpty) return null;
@@ -313,31 +318,38 @@ class Rangdhonu {
       return key;
     }
 
-    // w1:KEY or w2:KEY
+    // w1:KEY or w2:KEY (and rare "w1:foo:bar")
     final parts = key.split(':');
     if (parts.length < 2) return null;
-    final prefix = parts[0];
+    final prefix = parts[0].toLowerCase();
     final tokenKey = parts.sublist(1).join(':');
+    if (tokenKey.isEmpty) return null;
     final baseIndex = prefix == 'w1' ? 0 : (prefix == 'w2' ? 1 : -1);
     if (baseIndex < 0 || baseIndex >= workerBases.length) return null;
 
+    // Prefer the worker that owns the key, then the other.
     final bases = <String>[
       workerBases[baseIndex],
       ...workerBases.where((b) => b != workerBases[baseIndex]),
     ];
 
+    Object? lastError;
     for (final base in bases) {
       try {
-        final tokenUrl = Uri.parse('$base/api/token/$tokenKey');
+        final tokenUrl = Uri.parse('$base/api/token/${Uri.encodeComponent(tokenKey)}');
         final body = await _getJson(tokenUrl);
         final url = body['url']?.toString();
         if (url != null && url.isNotEmpty) {
           _resolved[key] = (time: DateTime.now(), url: url);
           return url;
         }
-      } catch (_) {
-        // try next worker
+      } catch (e) {
+        lastError = e;
       }
+    }
+    if (lastError != null) {
+      // Surface last failure for CrashReporter in the caller.
+      throw lastError!;
     }
     return null;
   }
