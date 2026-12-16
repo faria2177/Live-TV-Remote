@@ -89,7 +89,7 @@ class SettingsDialog extends StatelessWidget {
                 const _SectionLabel('CHANNEL SERVER'),
                 ServerGrid(
                   current: current,
-                  focus: current ?? ChannelServer.main,
+                  focus: current ?? ChannelServer.all.first,
                   onPick: (server) => Navigator.pop(context, server),
                 ),
                 const SizedBox(height: 24),
@@ -160,7 +160,7 @@ class ServerPickerDialog extends StatelessWidget {
                 current: current,
                 // Focus the next server: one OK press switches.
                 focus: current == null
-                    ? ChannelServer.main
+                    ? ChannelServer.all.first
                     : ChannelServer.all[(ChannelServer.all.indexOf(current) + 1) %
                         ChannelServer.all.length],
                 onPick: (server) => Navigator.pop(context, server),

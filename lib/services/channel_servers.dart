@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'iptvidn.dart';
+import 'naturalbd.dart';
 import 'playlist_repository.dart';
 import 'rangdhonu.dart';
 
@@ -54,12 +55,24 @@ class ChannelServer {
     icon: Icons.cell_tower_rounded,
   );
 
-  static const all = <ChannelServer>[main, iptvIdn, naturalBd, rangdhonu];
+  /// naturalbd.com BDIX channels — takes Live TV's place in the server list.
+  static const naturalBdSite = ChannelServer(
+    id: 'naturalbd_site',
+    name: 'NaturalBD',
+    description: 'BDIX / ISP network channels',
+    url: NaturalBd.homeUrl,
+    icon: Icons.satellite_alt_rounded,
+  );
+
+  // Live TV (main) is no longer listed; it stays only as the built-in
+  // first-launch / offline fallback catalog.
+  static const all = <ChannelServer>[naturalBdSite, iptvIdn, naturalBd, rangdhonu];
 
   /// The server a playlist URL belongs to (null for anything else).
   static ChannelServer? of(String url) {
     if (url == main.url) return main;
     if (IptvIdn.isServerUrl(url)) return iptvIdn;
+    if (NaturalBd.isServerUrl(url)) return naturalBdSite;
     if (url == naturalBd.url) return naturalBd;
     if (Rangdhonu.isServerUrl(url)) return rangdhonu;
     return null;
