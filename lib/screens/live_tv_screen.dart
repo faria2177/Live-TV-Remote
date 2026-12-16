@@ -1010,7 +1010,8 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
     _queuePlayerCleanup(); // stop the previous channel while resolving
     String? stream;
     try {
-      stream = await Rangdhonu.resolve(channelUrl);
+      // Always refresh: short-lived proxy tokens + Cloudflare 403 on reuse.
+      stream = await Rangdhonu.resolve(channelUrl, forceRefresh: true);
     } catch (error, stack) {
       CrashReporter.error('Rangdhonu stream lookup', error, stack);
     }
