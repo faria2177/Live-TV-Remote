@@ -70,4 +70,13 @@ void main() {
     expect(stream, startsWith('http://cdn.naturalbd.com:8083/btv/index.m3u8?token='));
     expect(Uri.parse(stream).queryParameters['token'], isNotEmpty);
   });
+
+  test('bundled offline snapshot parses into all channels', () {
+    final html = File('assets/naturalbd_live_tv.html').readAsStringSync();
+    final channels = PlaylistRepository()
+        .parse(html, baseUri: Uri.parse(NaturalBd.homeUrl));
+    expect(channels.length, 58);
+    expect(channels.first.group, 'Bangla');
+    expect(channels.any((c) => c.name == 'TSports-1' && c.group == 'Sports'), isTrue);
+  });
 }

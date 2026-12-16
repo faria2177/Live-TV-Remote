@@ -12,6 +12,7 @@ import 'json_channel_parser.dart';
 import 'iptvidn.dart';
 import 'naturalbd.dart';
 import 'rangdhonu.dart';
+import 'crash_reporter.dart';
 
 class PlaylistFetchResult {
   const PlaylistFetchResult({required this.text, this.etag, this.notModified = false});
@@ -189,9 +190,25 @@ class PlaylistRepository {
     return response.text!;
   }
 
+  static const naturalBdSnapshotAsset = 'assets/naturalbd_live_tv.html';
+
   /// Conditional GET avoids downloading unchanged GitHub JSON on each poll.
   /// Parsing/validating happens in the caller before the new text is cached.
   Future<PlaylistFetchResult> fetchPlaylistWithMetadata(String input,
+      {String? etag}) async {
+    try {
+      return await _fetchPlaylistWithMetadata(input, etag: etag);
+    } catch (error) {
+      // naturalbd.com is a BDIX site that some ISPs/DNS can't reach: show its
+      // channel list from the bundled snapshot so the server still opens.
+      if (!NaturalBd.isServerUrl(input)) rethrow;
+      CrashReporter.error('NaturalBD home fetch failed, using bundled list', error);
+      final text = await rootBundle.loadString(naturalBdSnapshotAsset);
+      return PlaylistFetchResult(text: text, etag: null, notModified: false);
+    }
+  }
+
+  Future<PlaylistFetchResult> _fetchPlaylistWithMetadata(String input,
       {String? etag}) async {
     final uri = Uri.tryParse(input.trim());
     if (uri == null ||

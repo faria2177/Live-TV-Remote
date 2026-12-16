@@ -25,3 +25,4 @@ flutter:
   assets:
     - assets/demo_playlist.m3u
     - assets/channels.json
+    - assets/naturalbd_live_tv.html
