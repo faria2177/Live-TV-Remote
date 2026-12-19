@@ -387,12 +387,18 @@ class Rangdhonu {
 
 /// Local loopback proxy so ExoPlayer receives Cloudflare-protected HLS with
 /// full browser headers (playlist + every segment).
+///
+/// Uses query-parameter mapping (not path) so base64 padding survives routing.
 class RangdhonuProxy {
   RangdhonuProxy._();
 
   static HttpServer? _server;
   static int? _port;
   static Future<void>? _starting;
+
+  /// Short id -> original remote URL (playlist or segment).
+  static final Map<String, String> _map = <String, String>{};
+  static int _seq = 0;
 
   static Future<void> ensureStarted() async {
     if (_server != null) return;
@@ -415,6 +421,19 @@ class RangdhonuProxy {
     server.listen(_handle, onError: (_) {});
   }
 
+  static String _register(String remoteUrl) {
+    final id = 'r${_seq++}';
+    _map[id] = remoteUrl;
+    // Cap memory if user surfs many channels.
+    if (_map.length > 400) {
+      final keys = _map.keys.take(_map.length - 300).toList();
+      for (final k in keys) {
+        _map.remove(k);
+      }
+    }
+    return id;
+  }
+
   /// If [remoteUrl] is on a Rangdhonu worker host, return a localhost URL that
   /// injects browser headers. Otherwise return [remoteUrl] unchanged.
   static Future<String> wrapIfNeeded(String remoteUrl) async {
@@ -423,37 +442,48 @@ class RangdhonuProxy {
     await ensureStarted();
     final port = _port;
     if (port == null) return remoteUrl;
-    final encoded = base64Url.encode(utf8.encode(remoteUrl));
-    return 'http://127.0.0.1:$port/p/$encoded';
+    final id = _register(remoteUrl);
+    return 'http://127.0.0.1:$port/stream?id=$id';
   }
 
   static Future<void> _handle(HttpRequest request) async {
     try {
-      final path = request.uri.path;
-      if (!path.startsWith('/p/')) {
+      final id = request.uri.queryParameters['id'];
+      if (id == null || id.isEmpty) {
+        request.response.statusCode = HttpStatus.badRequest;
+        await request.response.close();
+        return;
+      }
+      final remote = _map[id];
+      if (remote == null) {
         request.response.statusCode = HttpStatus.notFound;
         await request.response.close();
         return;
       }
-      final encoded = path.substring(3);
-      final remote = utf8.decode(base64Url.decode(encoded));
       final remoteUri = Uri.parse(remote);
+      final isChunk = remoteUri.path.contains('/chunk');
+      // Prefer the matching playlist URL as Referer for segment requests.
+      String referer = Rangdhonu.origin + '/';
+      if (isChunk) {
+        final pl = remoteUri.replace(
+          path: remoteUri.path.replaceFirst(RegExp(r'/chunk.*$'), '/playlist.m3u8'),
+        );
+        referer = pl.toString();
+      } else if (remote.contains('/proxy-stream/')) {
+        referer = remote;
+      }
 
       final client = HttpClient()
         ..connectionTimeout = const Duration(seconds: 12)
-        ..userAgent = Rangdhonu.userAgent;
+        ..userAgent = Rangdhonu.userAgent
+        ..autoUncompress = true;
       try {
-        final upstream = await client.getUrl(remoteUri).timeout(const Duration(seconds: 15));
+        final upstream =
+            await client.getUrl(remoteUri).timeout(const Duration(seconds: 15));
         Rangdhonu.applyHeaders(upstream.headers);
-        // Prefer playlist URL as Referer for segment fetches (CF is happier).
-        if (remote.contains('/chunk') || remote.contains('/proxy-stream/')) {
-          upstream.headers.set(
-            HttpHeaders.refererHeader,
-            remote.contains('/chunk')
-                ? remote.replaceFirst(RegExp(r'/chunk.*'), '/playlist.m3u8')
-                : 'https://www.rangdhonu.live/',
-          );
-        }
+        upstream.headers.set(HttpHeaders.refererHeader, referer);
+        upstream.headers.set(HttpHeaders.acceptHeader, '*/*');
+
         final response =
             await upstream.close().timeout(const Duration(seconds: 25));
         final status = response.statusCode;
@@ -466,31 +496,42 @@ class RangdhonuProxy {
         final bytes = builder.takeBytes();
 
         request.response.statusCode = status;
-        if (contentType.isNotEmpty) {
-          request.response.headers.set(HttpHeaders.contentTypeHeader, contentType);
-        }
-        request.response.headers.set(HttpHeaders.accessControlAllowOriginHeader, '*');
+        request.response.headers
+            .set(HttpHeaders.accessControlAllowOriginHeader, '*');
+        request.response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
 
+        final textPreview = bytes.isEmpty
+            ? ''
+            : utf8.decode(
+                bytes.length > 64 ? bytes.sublist(0, 64) : bytes,
+                allowMalformed: true,
+              );
         final looksLikePlaylist = status == HttpStatus.ok &&
             (contentType.contains('mpegurl') ||
                 contentType.contains('application/vnd.apple') ||
-                contentType.contains('text/plain') ||
-                contentType.contains('application/octet-stream') ||
-                (bytes.isNotEmpty && bytes[0] == 0x23)); // '#'
+                textPreview.trimLeft().startsWith('#EXTM3U'));
 
         if (looksLikePlaylist) {
           var text = utf8.decode(bytes, allowMalformed: true);
           if (text.trimLeft().startsWith('#EXTM3U')) {
             text = await _rewritePlaylist(text, remoteUri);
             final out = utf8.encode(text);
-            request.response.headers
-                .set(HttpHeaders.contentTypeHeader, 'application/vnd.apple.mpegurl');
+            request.response.headers.set(
+              HttpHeaders.contentTypeHeader,
+              'application/vnd.apple.mpegurl',
+            );
+            request.response.contentLength = out.length;
             request.response.add(out);
             await request.response.close();
             return;
           }
         }
 
+        if (contentType.isNotEmpty) {
+          request.response.headers
+              .set(HttpHeaders.contentTypeHeader, contentType);
+        }
+        request.response.contentLength = bytes.length;
         request.response.add(bytes);
         await request.response.close();
       } finally {
@@ -504,7 +545,7 @@ class RangdhonuProxy {
     }
   }
 
-  /// Rewrite absolute worker segment URLs so ExoPlayer keeps hitting the proxy.
+  /// Rewrite worker segment/playlist URLs so ExoPlayer stays on the proxy.
   static Future<String> _rewritePlaylist(String text, Uri playlistUri) async {
     await ensureStarted();
     final port = _port;
@@ -515,7 +556,12 @@ class RangdhonuProxy {
     for (final line in lines) {
       final trimmed = line.trim();
       if (trimmed.isEmpty || trimmed.startsWith('#')) {
-        out.add(line);
+        // Also rewrite URI= inside EXT tags when present.
+        if (trimmed.startsWith('#') && trimmed.contains('URI="')) {
+          out.add(_rewriteExtUri(line, playlistUri, port));
+        } else {
+          out.add(line);
+        }
         continue;
       }
       Uri seg;
@@ -526,12 +572,26 @@ class RangdhonuProxy {
         continue;
       }
       if (Rangdhonu.isHost(seg)) {
-        final encoded = base64Url.encode(utf8.encode(seg.toString()));
-        out.add('http://127.0.0.1:$port/p/$encoded');
+        final id = _register(seg.toString());
+        out.add('http://127.0.0.1:$port/stream?id=$id');
       } else {
         out.add(seg.toString());
       }
     }
     return out.join('\n');
+  }
+
+  static String _rewriteExtUri(String line, Uri playlistUri, int port) {
+    final re = RegExp(r'URI="([^"]+)"');
+    return line.replaceAllMapped(re, (m) {
+      try {
+        final seg = playlistUri.resolve(m.group(1)!);
+        if (!Rangdhonu.isHost(seg)) return m.group(0)!;
+        final id = _register(seg.toString());
+        return 'URI="http://127.0.0.1:$port/stream?id=$id"';
+      } catch (_) {
+        return m.group(0)!;
+      }
+    });
   }
 }
