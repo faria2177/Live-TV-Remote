@@ -443,7 +443,7 @@ class RangdhonuProxy {
     final port = _port;
     if (port == null) return remoteUrl;
     final id = _register(remoteUrl);
-    return 'http://127.0.0.1:$port/stream?id=$id';
+    return 'http://127.0.0.1:$port/stream.m3u8?id=$id';
   }
 
   static Future<void> _handle(HttpRequest request) async {
@@ -573,7 +573,7 @@ class RangdhonuProxy {
       }
       if (Rangdhonu.isHost(seg)) {
         final id = _register(seg.toString());
-        out.add('http://127.0.0.1:$port/stream?id=$id');
+        out.add('http://127.0.0.1:$port/seg.ts?id=$id');
       } else {
         out.add(seg.toString());
       }
@@ -588,7 +588,7 @@ class RangdhonuProxy {
         final seg = playlistUri.resolve(m.group(1)!);
         if (!Rangdhonu.isHost(seg)) return m.group(0)!;
         final id = _register(seg.toString());
-        return 'URI="http://127.0.0.1:$port/stream?id=$id"';
+        return 'URI="http://127.0.0.1:$port/seg.ts?id=$id"';
       } catch (_) {
         return m.group(0)!;
       }
