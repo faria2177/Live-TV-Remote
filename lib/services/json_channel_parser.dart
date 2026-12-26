@@ -24,7 +24,7 @@ class JsonChannelParser {
   static const _collections = <String>{
     'channels', 'data', 'items', 'results', 'list', 'stations',
     'tv_channels', 'tvChannels', 'categories', 'groups', 'sections',
-    'content', 'entries', 'channel',
+    'content', 'entries', 'channel', 'response',
   };
 
   List<TvChannel> parse(String source, {Uri? baseUri}) {
@@ -54,18 +54,27 @@ class JsonChannelParser {
       final effectiveGroup = entryGroup.trim().isEmpty ? 'Other' : entryGroup;
       final stream = _findStream(value, baseUri, 0);
       if (stream != null && entryName.trim().isNotEmpty) {
-        if (seen.add(stream)) {
+        final headers = _readHeaders(value);
+        final drm = _readDrm(value);
+        final seenKey = '$stream|${drm.$2}';
+        if (seen.add(seenKey)) {
+          var logo = _firstText(value, const <String>[
+                'logo', 'logo_url', 'logoUrl', 'image', 'icon',
+                'thumbnail', 'tvg-logo', 'fallbackLogo',
+              ]) ?? '';
+          // Skip emoji-only "logos" that are not URLs.
+          if (logo.isNotEmpty && !logo.startsWith('http')) logo = '';
           result.add(TvChannel(
             name: entryName.trim(),
             url: stream,
             group: effectiveGroup,
-            logo: _firstText(value, const <String>[
-                  'logo', 'logo_url', 'logoUrl', 'image', 'icon',
-                  'thumbnail', 'tvg-logo',
-                ]) ?? '',
+            logo: logo,
             epgId: _firstText(value, const <String>[
                   'tvg_id', 'tvg-id', 'epg_id', 'epgId', 'id',
                 ]) ?? '',
+            headers: headers,
+            drmScheme: drm.$1,
+            drmLicense: drm.$2,
           ));
         }
         return;
@@ -137,7 +146,8 @@ class JsonChannelParser {
         ?.toLowerCase();
     if (type != null &&
         (type.contains('iframe') || type.contains('youtube') ||
-         type.contains('embed') || type.contains('drm'))) {
+         type.contains('embed') || type.contains('widevine') ||
+         type.contains('playready'))) {
       return null;
     }
 
@@ -204,5 +214,33 @@ class JsonChannelParser {
     // Keep absolute stream URLs byte-for-byte as published. HLS signed
     // query parameters must not be accidentally rewritten by URI formatting.
     return parsed.hasScheme ? value : resolved.toString();
+  }
+
+  Map<String, String> _readHeaders(Map<String, dynamic> value) {
+    final raw = value['headers'] ?? value['http_headers'] ?? value['httpHeaders'];
+    if (raw is! Map) return const <String, String>{};
+    final out = <String, String>{};
+    raw.forEach((key, val) {
+      final k = '$key'.trim();
+      final v = '$val'.trim();
+      if (k.isEmpty || v.isEmpty || v.toLowerCase() == 'null') return;
+      // Host is set from the URL by the HTTP stack; forcing it breaks redirects.
+      if (k.toLowerCase() == 'host') return;
+      out[k] = v;
+    });
+    return out;
+  }
+
+  /// Returns (scheme, license) for ClearKey entries (`kid:key`).
+  (String, String) _readDrm(Map<String, dynamic> value) {
+    final raw = value['drm'];
+    if (raw is! Map) return ('', '');
+    final map = raw.map((k, v) => MapEntry('$k', v));
+    final scheme = (map['scheme'] ?? map['type'] ?? '').toString().trim().toLowerCase();
+    final license = (map['license'] ?? map['keys'] ?? map['key'] ?? '').toString().trim();
+    if (scheme == 'clearkey' && license.contains(':')) {
+      return ('clearkey', license);
+    }
+    return ('', '');
   }
 }

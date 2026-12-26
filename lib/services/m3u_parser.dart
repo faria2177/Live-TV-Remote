@@ -48,7 +48,12 @@ class M3uParser {
       }
       if (line.startsWith('#')) continue;
       if (pendingName == null) continue; // ignore unlabelled random URLs
-      Uri? uri = Uri.tryParse(line);
+      // Some playlists put several fallback URLs on one line.
+      final candidate = line.split(RegExp(r'\s+')).firstWhere(
+        (p) => p.startsWith('http://') || p.startsWith('https://'),
+        orElse: () => line,
+      );
+      Uri? uri = Uri.tryParse(candidate);
       if (uri == null) {
         pendingName = null;
         continue;

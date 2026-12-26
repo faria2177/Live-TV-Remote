@@ -12,6 +12,7 @@ import 'json_channel_parser.dart';
 import 'iptvidn.dart';
 import 'naturalbd.dart';
 import 'rangdhonu.dart';
+import 'pb_tv.dart';
 import 'crash_reporter.dart';
 
 class PlaylistFetchResult {
@@ -210,6 +211,12 @@ class PlaylistRepository {
 
   Future<PlaylistFetchResult> _fetchPlaylistWithMetadata(String input,
       {String? etag}) async {
+    // PB TV merges four remote lists into one JSON catalog.
+    if (PbTv.isServerUrl(input.trim())) {
+      final text = await PbTv.fetchMergedCatalog();
+      return PlaylistFetchResult(text: text, etag: null, notModified: false);
+    }
+
     final uri = Uri.tryParse(input.trim());
     if (uri == null ||
         (uri.scheme != 'https' && uri.scheme != 'http') ||

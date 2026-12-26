@@ -4,6 +4,7 @@ import 'iptvidn.dart';
 import 'naturalbd.dart';
 import 'playlist_repository.dart';
 import 'rangdhonu.dart';
+import 'pb_tv.dart';
 
 /// Channel servers the user can switch between (guide toolbar / Settings).
 @immutable
@@ -64,9 +65,24 @@ class ChannelServer {
     icon: Icons.satellite_alt_rounded,
   );
 
+  /// PB TV — Palashbari M3U/JSON + Toffee lists (headers + ClearKey).
+  static const pbTv = ChannelServer(
+    id: 'pbtv',
+    name: 'PB TV',
+    description: 'Palashbari + Toffee channels',
+    url: PbTv.catalogUrl,
+    icon: Icons.sports_soccer_rounded,
+  );
+
   // Live TV (main) is no longer listed; it stays only as the built-in
   // first-launch / offline fallback catalog.
-  static const all = <ChannelServer>[naturalBdSite, iptvIdn, naturalBd, rangdhonu];
+  static const all = <ChannelServer>[
+    naturalBdSite,
+    iptvIdn,
+    naturalBd,
+    rangdhonu,
+    pbTv,
+  ];
 
   /// The server a playlist URL belongs to (null for anything else).
   static ChannelServer? of(String url) {
@@ -75,6 +91,7 @@ class ChannelServer {
     if (NaturalBd.isServerUrl(url)) return naturalBdSite;
     if (url == naturalBd.url) return naturalBd;
     if (Rangdhonu.isServerUrl(url)) return rangdhonu;
+    if (PbTv.isServerUrl(url)) return pbTv;
     return null;
   }
 }
