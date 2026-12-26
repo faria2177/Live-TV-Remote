@@ -86,4 +86,9 @@ flutter {
 dependencies {
     // FileProvider: hands the downloaded update APK to the system installer.
     implementation("androidx.core:core:1.13.1")
+    // ClearKey DASH (PB TV sport.json) — same Media3 stack video_player uses.
+    implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("androidx.media3:media3-exoplayer-dash:1.4.1")
+    implementation("androidx.media3:media3-datasource:1.4.1")
+    implementation("androidx.media3:media3-ui:1.4.1")
 }
