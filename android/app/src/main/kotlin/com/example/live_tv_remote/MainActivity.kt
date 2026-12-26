@@ -49,6 +49,50 @@ class MainActivity : FlutterActivity() {
         CrashLogStore.append(this, "FLUTTER_ENGINE_REGISTER_BEGIN")
         super.configureFlutterEngine(flutterEngine)
         CrashLogStore.append(this, "FLUTTER_ENGINE_REGISTERED")
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "livetv_remote/clearkey")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "play" -> {
+                        val url = call.argument<String>("url")
+                        val license = call.argument<String>("license")
+                        @Suppress("UNCHECKED_CAST")
+                        val headers = (call.argument<Map<String, Any?>>("headers") ?: emptyMap())
+                            .mapNotNull { (k, v) ->
+                                val value = v?.toString()
+                                if (value.isNullOrEmpty()) null else k to value
+                            }
+                            .toMap()
+                        if (url.isNullOrEmpty() || license.isNullOrEmpty()) {
+                            result.error("BAD_ARGS", "url and license required", null)
+                        } else {
+                            try {
+                                ClearKeyPlayer.play(
+                                    this,
+                                    url,
+                                    headers,
+                                    license,
+                                    onError = { msg ->
+                                        runOnUiThread {
+                                            // Keep overlay so user can still leave via Back.
+                                            android.util.Log.e("ClearKeyPlayer", msg)
+                                        }
+                                    },
+                                    onReady = {},
+                                )
+                                result.success(true)
+                            } catch (error: Throwable) {
+                                ClearKeyPlayer.stop(this)
+                                result.error("CLEARKEY_FAIL", error.message, null)
+                            }
+                        }
+                    }
+                    "stop" -> {
+                        ClearKeyPlayer.stop(this)
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "livetv_remote/crash_finder")
             .setMethodCallHandler { call, result ->
                 try {
