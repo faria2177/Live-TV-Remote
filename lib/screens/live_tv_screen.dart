@@ -792,18 +792,66 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
       _queuePlayerCleanup();
       return;
     }
+    // Prefer channel-specific headers (Toffee / PB TV). Fall back to a
+    // generic browser UA so CDNs that reject empty clients still respond.
+    final headers = <String, String>{
+      'User-Agent':
+          'Mozilla/5.0 (Linux; Android 11; Android TV) AppleWebKit/537.36 '
+          '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      ...item.headers,
+    };
+
+    // ClearKey DASH cannot go through video_player — native ExoPlayer path.
+    if (item.hasClearKey) {
+      unawaited(_playClearKey(uri, generation, headers: headers, license: item.drmLicense));
+      return;
+    }
+
     // All native player operations happen in the same queue. A rapid channel
     // change invalidates old requests without overlapping MediaCodec instances.
-    unawaited(_playStream(
-  uri,
-  generation,
-  headers: const {
-    'Referer': 'https://torongoplus.vercel.app/',
-    'Origin': 'https://torongoplus.vercel.app',
-    'User-Agent':
-        'Mozilla/5.0 (Linux; Android 11; Android TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-  },
-));
+    unawaited(_playStream(uri, generation, headers: headers));
+  }
+
+  /// Plays a ClearKey-protected DASH stream via the Android ExoPlayer bridge.
+  Future<void> _playClearKey(
+    Uri uri,
+    int generation, {
+    required Map<String, String> headers,
+    required String license,
+  }) async {
+    _streamUri = uri;
+    _streamHeaders = headers;
+    _queuePlayerCleanup();
+    try {
+      const channel = MethodChannel('livetv_remote/clearkey');
+      final ok = await channel.invokeMethod<bool>('play', <String, dynamic>{
+        'url': uri.toString(),
+        'headers': headers,
+        'license': license,
+      });
+      if (!mounted || generation != _playbackGeneration) return;
+      if (ok == true) {
+        setState(() {
+          _playerLoading = false;
+          _playerError = null;
+        });
+        _syncScreenAwake();
+      } else {
+        setState(() {
+          _playerLoading = false;
+          _playerError = 'ClearKey stream failed to start';
+        });
+        _syncScreenAwake();
+      }
+    } catch (error, stack) {
+      CrashReporter.error('ClearKey playback', error, stack);
+      if (!mounted || generation != _playbackGeneration) return;
+      setState(() {
+        _playerLoading = false;
+        _playerError = 'ClearKey not available: $error';
+      });
+      _syncScreenAwake();
+    }
   }
 
   /// Remembers the channel's stream, applies the chosen quality, then queues
@@ -1036,6 +1084,9 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
   }
 
   Future<void> _releaseActivePlayer() async {
+    try {
+      await const MethodChannel('livetv_remote/clearkey').invokeMethod<void>('stop');
+    } catch (_) {}
     final old = _activePlayer;
     _activePlayer = null;
     if (old == null) return;
