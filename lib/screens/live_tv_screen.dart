@@ -108,6 +108,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
   bool _infoVisible = false;
   bool _favoritesOnly = false;
   bool _dialogOpen = false;
+  DateTime? _lastBackAt;
   String _playlistUrl = '';
   String? _preferredUrl;
   String? _preferredId;
@@ -326,6 +327,10 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
   /// TV turned on again: continue the channel last watched on this server.
   /// The guide is shown first (2 s) so a decoder crash cannot hide the UI;
   /// any remote key cancels the resume.
+  /// True while the startup auto-resume timer is counting down, so the
+  /// idle "Select a channel" placeholder is not shown in the gap.
+  bool get _resumePending => _autoResumeTimer?.isActive ?? false;
+
   bool _canAutoResume(int index) {
     if (_autoResumeDone || !_autoResumeAllowed || !_hasSavedChannel) return false;
     final channels = _channels;
@@ -1303,9 +1308,60 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
     } else if (_infoVisible) {
       setState(() => _infoVisible = false);
     } else {
-      _openDrawer();
+      _handleRootBack();
+      return;
     }
     _focus.requestFocus();
+  }
+
+  /// Back on the main screen: first press shows a hint, a second press
+  /// within 2 s opens the exit confirmation.
+  void _handleRootBack() {
+    final now = DateTime.now();
+    final last = _lastBackAt;
+    if (last != null && now.difference(last) < const Duration(seconds: 2)) {
+      _lastBackAt = null;
+      unawaited(_confirmExit());
+      return;
+    }
+    _lastBackAt = now;
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      const SnackBar(
+        content: Text('Press back again to exit'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+  }
+
+  Future<void> _confirmExit() async {
+    if (_dialogOpen) return;
+    setState(() => _dialogOpen = true);
+    final exit = await showDialog<bool>(
+      context: context,
+      barrierDismissible: true,
+      builder: (context) => AlertDialog(
+        title: const Text('Exit app?'),
+        content: const Text('Do you want to close Live TV Remote?'),
+        actions: <Widget>[
+          TextButton(
+            autofocus: true,
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Exit'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    setState(() => _dialogOpen = false);
+    if (exit == true) {
+      await SystemNavigator.pop();
+    } else {
+      _focus.requestFocus();
+    }
   }
 
   void _moveGuideFocus(GuideDirection direction) {
@@ -1621,7 +1677,7 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
       fit: StackFit.expand,
       children: <Widget>[
         const ColoredBox(color: Colors.black),
-        if (_currentIndex < 0 && !_playerLoading)
+        if (_currentIndex < 0 && !_playerLoading && !_resumePending)
           const Center(
             child: Padding(
               padding: EdgeInsets.only(left: 410),
