@@ -55,6 +55,9 @@ class _SplashView extends StatelessWidget {
     return Scaffold(
       backgroundColor: _background,
       body: Stack(
+        // Expand to the whole screen; a loose Stack shrinks to the glow circle
+        // and pushes the content into the top-left corner.
+        fit: StackFit.expand,
         alignment: Alignment.center,
         children: [
           // A soft light behind the logo.
@@ -108,13 +111,17 @@ class _SplashView extends StatelessWidget {
             ],
           ),
           const Positioned(
+            left: 0,
+            right: 0,
             bottom: 56,
-            child: SizedBox(
-              width: 160,
-              child: LinearProgressIndicator(
-                minHeight: 3,
-                color: _accent,
-                backgroundColor: Color(0x33FFFFFF),
+            child: Center(
+              child: SizedBox(
+                width: 160,
+                child: LinearProgressIndicator(
+                  minHeight: 3,
+                  color: _accent,
+                  backgroundColor: Color(0x33FFFFFF),
+                ),
               ),
             ),
           ),
