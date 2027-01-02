@@ -17,6 +17,7 @@ import '../services/channel_servers.dart';
 import '../services/hls_variants.dart';
 import '../services/iptvidn.dart';
 import '../services/naturalbd.dart';
+import '../services/pb_tv.dart';
 import '../services/rangdhonu.dart';
 import 'playlist_dialog.dart';
 import 'update_dialog.dart';
@@ -301,10 +302,12 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
   // before Flutter can display or catch an error. Show a usable guide first.
   void _showStartupGuide(int preferredIndex) {
     if (!mounted || _channels.isEmpty) return;
+    // A saved channel on this server opens directly; the guide is the fallback.
+    final willResume = _canAutoResume(preferredIndex);
     setState(() {
       _currentIndex = -1;
       _highlightIndex = preferredIndex.clamp(0, _channels.length - 1).toInt();
-      _drawerVisible = true;
+      _drawerVisible = !willResume;
       _guideSection = GuideSection.channels;
       _toolbarIndex = 0;
       _playerLoading = false;
@@ -312,7 +315,10 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
     });
     _ensureHighlightedVisible();
     _syncScreenAwake();
-    _scheduleAutoResume(preferredIndex);
+    _scheduleAutoResume(
+      preferredIndex,
+      delay: willResume ? Duration.zero : const Duration(seconds: 2),
+    );
   }
 
   bool get _hasSavedChannel => _preferredId != null || _preferredUrl != null;
@@ -320,16 +326,20 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
   /// TV turned on again: continue the channel last watched on this server.
   /// The guide is shown first (2 s) so a decoder crash cannot hide the UI;
   /// any remote key cancels the resume.
-  void _scheduleAutoResume(int index) {
-    if (_autoResumeDone || !_autoResumeAllowed || !_hasSavedChannel) return;
+  bool _canAutoResume(int index) {
+    if (_autoResumeDone || !_autoResumeAllowed || !_hasSavedChannel) return false;
     final channels = _channels;
-    if (index < 0 || index >= channels.length) return;
+    if (index < 0 || index >= channels.length) return false;
     final key = stableChannelKey(channels, index);
-    final matches = key == _preferredId || channels[index].url == _preferredUrl;
-    if (!matches) return;
+    return key == _preferredId || channels[index].url == _preferredUrl;
+  }
+
+  void _scheduleAutoResume(int index, {Duration delay = const Duration(seconds: 2)}) {
+    if (!_canAutoResume(index)) return;
+    final key = stableChannelKey(_channels, index);
     _autoResumeDone = true;
     _autoResumeTimer?.cancel();
-    _autoResumeTimer = Timer(const Duration(seconds: 2), () {
+    _autoResumeTimer = Timer(delay, () {
       if (!mounted || _userActedAtStartup || _dialogOpen || _currentIndex >= 0) return;
       if (index >= _channels.length || stableChannelKey(_channels, index) != key) return;
       CrashReporter.stage('Auto-resume last channel ${index + 1}');
@@ -360,6 +370,11 @@ class _LiveTvScreenState extends State<LiveTvScreen> with WidgetsBindingObserver
         sourceUrl = NaturalBd.homeUrl;
         _playlistUrl = sourceUrl;
         CrashReporter.stage('NaturalBD server selected');
+      }
+      if (storedUrl != null && PbTv.isServerUrl(storedUrl)) {
+        sourceUrl = PbTv.catalogUrl;
+        _playlistUrl = sourceUrl;
+        CrashReporter.stage('PB TV server selected');
       }
       if (storedUrl != null && Rangdhonu.isServerUrl(storedUrl)) {
         sourceUrl = Rangdhonu.catalogUrl;
