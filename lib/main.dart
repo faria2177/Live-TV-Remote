@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'screens/live_tv_screen.dart';
+import 'screens/splash_screen.dart';
 import 'services/crash_reporter.dart';
 
 void main() {
@@ -57,6 +58,6 @@ class LiveTvApp extends StatelessWidget {
             titleLarge: TextStyle(fontWeight: FontWeight.w700),
           ),
         ),
-        home: const LiveTvScreen(),
+        home: SplashGate(builder: (_) => const LiveTvScreen()),
       );
 }
